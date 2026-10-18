@@ -10,18 +10,19 @@ class FastNormFit:
     normalization of a source over background.
 
     The likelihood ratio as a function of the norm is computed as
-    follow
+    follows
 
     .. math::
 
-        TS(N) = 2 \\sum_i \\left( \\frac{\\log P(d_i; b_i+N e_i)}{\\log P(d_i; b_i)} \\right)
+        TS(N) = 2 \\sum_i \\left( \\frac{\\log P(d_i; b_i+N e_i)}{\\log P(d_i; b_i)} \\right) - 2 N n_s
 
-    where :math:`P(d; \\lambda)` is the Poisson probability of
-    obtaining :math:`d` count where :math:`\\lambda` is expected on
-    average; :math:`b` is the estimated number of background counts;
-    :math:`N` is the normalization; and :math:`e` is the expected
-    excess -i.e. signal- per normalization unit -i.e. the number of
-    excess counts equals :math:`N`.
+    where :math:`P(d; \\lambda')` is the Poisson probability of
+    observing event :math:`d` where :math:`\\lambda'` is the
+    differential rate for event :math:`d`; :math:`b` is the
+    differential background rate at :math:`d`; :math:`N` is the
+    normalization; :math:`e` is the differential excess rate
+    -i.e. signal- per normalization unit at :math:`d`; and:math:`n_s`
+    is the total excess event count per normalization unit.
 
     It can be shown that :math:`TS(N)` has analytic derivative of
     arbitrary order and that the Newton's method is guaranteed to
@@ -72,76 +73,78 @@ class FastNormFit:
 
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def ts(data, bkg, unit_excess, ue_sum, norm):
+    def ts(bkg_drate, src_drate, n_s, norm):
         """
         Get TS for a given normalization.
 
         Args:
-            data (array): Observed counts
-            bkg (array): Background estimation. Same size as data.
-                Every element should be >0
-            unit_excess (array): Expected excess per normalization unit.
-                Same size as data.
-            norm (float or array): Normalization value
+            bkg_drate (array): Background differential rate estimate
+                for each event; every element should be > 0
+            src_drate (array): Source unit differential rate estimate
+                for each event assuming unit intensity; same size as
+                bkg_drate
+            n_s (float): *Total* source event count assuming unit intensity
+            norm (float): Normalization value (source intensity)
 
         Return:
             float: TS
         """
 
-        ts = - norm * ue_sum
+        ts = - norm * n_s
 
         # NB: on Intel processors, np.log1p, like most
         # transcendentals, uses a much slower implementation in Numba
         # than in regular Numpy. Install the icc_rt package and make
         # sure Numba has SVML support enabled (run numba -s to check)
         # to fix.
-        for i in prange(len(data)):
-            ts += data[i] * np.log1p(norm * unit_excess[i]/bkg[i])
+        for i in prange(len(src_drate)):
+            ts += np.log1p(norm * src_drate[i]/bkg_drate[i])
 
         return 2 * ts
 
     '''
     @staticmethod
-    def ts_serial(data, bkg, unit_excess, ue_sum, norm):
+    def ts_serial(bkg_drate, src_drate, n_s, norm):
         """
         Non-Numba impl of ts()
         """
 
-        ts = np.sum(data * np.log1p(norm * unit_excess/bkg))
+        ts = np.sum(np.log1p(norm * src_drate/bkg_drate))
 
-        return 2 * (ts - norm * ue_sum)
+        return 2 * (ts - norm * n_s)
     '''
 
     '''
     @staticmethod
-    def dts(data, bkg, unit_excess, ue_sum, norm, order=1):
+    def dts(bkg_drate, src_drate, n_s, norm, order=1):
         """
         Get the derivative of TS with respect to the normalization,
         at given normalization.  (Note: this function is replaced
         with various accelerated versions in solve() below.)
 
         Args:
-            data (array): Observed counts
-            bkg (array): Background estimation. Same size as data.
-                Every element should be >0
-            unit_excess (array): Expected excess per normalization unit.
-                Same size as data.
-            norm (float or array): Normalization value
-            order (int): Derivative order
+           bkg_drate (array): Background differential rate estimate
+               for each event; every element should be > 0
+           src_drate (array): Source unit differential rate estimate
+               for each event assuming unit intensity; same size as
+               bkg_drate
+           n_s (float): *Total* source event count assuming unit intensity
+           norm (float): Normalization value (source intensity)
+           order (int): Derivative order
 
         Return:
-            float or array: d^n TS / dN^n, same shape as norm
+            float d^n TS / dN^n
         """
         from math import factorial
 
         assert order >= 1
 
-        r = unit_excess / (bkg + norm * unit_excess)
+        r = src_drate / (bkg_drate + norm * src_drate)
 
-        dts = np.sum(data * r**order)
+        dts = np.sum(r**order)
 
         if order == 1:
-            dts -= ue_sum
+            dts -= n_s
 
         dts *= 2 * ((-1)**(order-1)) * factorial(order-1)
 
@@ -150,59 +153,54 @@ class FastNormFit:
 
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def d1ts(data, bkg, unit_excess, ue_sum, norm):
+    def d1ts(bkg_drate, src_drate, n_s, norm):
         """
         Get the first derivative of TS with respect to the normalization,
         at given normalization.
 
-        Equivalent to dts(data, bkg, unit_excess, ue_sum, norm, order=1)
+        Equivalent to dts(bkg_drate, src_drate, n_s, norm, order=1)
 
         Use Numba to avoid allocating intermediate arrays.
 
         """
 
-        f = -ue_sum
+        f = -n_s
 
-        for i in prange(len(data)):
-            r = unit_excess[i] / (bkg[i] + norm * unit_excess[i])
-
-            dxr = data[i] * r
-            f += dxr
+        for i in prange(len(src_drate)):
+            f += src_drate[i] / (bkg_drate[i] + norm * src_drate[i])
 
         return 2*f
 
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def d2ts(data, bkg, unit_excess, norm):
+    def d2ts(bkg_drate, src_drate, norm):
         """
-        Get the first derivative of TS with respect to the normalization,
+        Get the second derivative of TS with respect to the normalization,
         at given normalization.
 
-        Equivalent to dts(data, bkg, unit_excess, ue_sum, norm, order=2)
+        Equivalent to dts(bkg_drate, src_drate, n_s, norm, order=2)
 
         Use Numba to avoid allocating intermediate arrays.
 
         """
 
-        fp = data.dtype.type(0)
+        fp = src_drate.dtype.type(0)
 
-        for i in prange(len(data)):
-            r = unit_excess[i] / (bkg[i] + norm * unit_excess[i])
-
-            dxr = data[i] * r * r
-            fp += dxr
+        for i in prange(len(src_drate)):
+            r = src_drate[i] / (bkg_drate[i] + norm * src_drate[i])
+            fp += r*r
 
         return -2*fp
 
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def halley_stepsize(data, bkg, unit_excess, ue_sum, norm):
+    def halley_stepsize(bkg_drate, src_drate, n_s, norm):
         """
         Step size for Halley's method.  Equivalent to
 
-        f = self.dts(data, bkg, unit_excess, ue_sum, norm, 1)
-        fp = self.dts(data, bkg, unit_excess, ue_sum, norm, 2)
-        fpp = self.dts(data, bkg, unit_excess, ue_sum, norm, 3)
+        f = self.dts(bkg_drate, src_drate, n_s, norm, 1)
+        fp = self.dts(bkg_drate, src_drate, n_s, norm, 2)
+        fpp = self.dts(bkg_drate, src_drate, n_s, norm, 3)
 
         -2 * f * fp / (2 * fp * fp - f * fpp)
 
@@ -210,14 +208,14 @@ class FastNormFit:
 
         """
 
-        f = -ue_sum
-        fp = data.dtype.type(0)
-        fpp = data.dtype.type(0)
+        f = -n_s
+        fp = src_drate.dtype.type(0)
+        fpp = src_drate.dtype.type(0)
 
-        for i in prange(len(data)):
-            r = unit_excess[i] / (bkg[i] + norm * unit_excess[i])
+        for i in prange(len(src_drate)):
+            r = src_drate[i] / (bkg_drate[i] + norm * src_drate[i])
 
-            dxr = data[i] * r
+            dxr = r
             f += dxr
             dxr *= r
             fp += dxr
@@ -229,11 +227,11 @@ class FastNormFit:
     '''
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def newton_stepsize(data, bkg, unit_excess, ue_sum, norm):
+    def newton_stepsize(bkg_drate, src_drate, n_s, norm):
         """
         Step size for Newton's method.  Equivalent to
 
-        f = self.dts(data, bkg, unit_excess, ue_sum, norm, 1)
+        f = self.dts(bkg_drate, src_drate, n_s, norm, 1)
         fp = self.dts(data, bkg, unit_excess, ue_sum, norm, 2)
 
         -f/fp
@@ -242,13 +240,13 @@ class FastNormFit:
 
         """
 
-        f  = -ue_sum
-        fp = data.dtype.type(0)
+        f  = -n_s
+        fp = src_drate.dtype.type(0)
 
-        for i in prange(len(data)):
-            r = unit_excess[i] / (bkg[i] + norm * unit_excess[i])
+        for i in prange(len(src_drate)):
+            r = src_drate[i] / (bkg_drate[i] + norm * src_drate[i])
 
-            dxr = data[i] * r
+            dxr = r
             f += dxr
             dxr *= r
             fp += dxr
@@ -258,19 +256,19 @@ class FastNormFit:
 
     @staticmethod
     @jit(nopython=True, nogil=True, fastmath=True, parallel=True)
-    def newton_loop(data, bkg, unit_excess, ue_sum, max_iter, conv_frac_tol):
+    def newton_loop(bkg_drate, src_drate, n_s, max_iter, conv_frac_tol):
 
-        norm = data.dtype.type(0)
+        norm = src_drate.dtype.type(0)
         conv = False
 
         for iteration in range(max_iter):
-            f  = -ue_sum
-            fp = data.dtype.type(0)
+            f  = -n_s
+            fp = src_drate.dtype.type(0)
 
-            for i in prange(len(data)):
-                r = unit_excess[i] / (bkg[i] + norm * unit_excess[i])
+            for i in prange(len(src_drate)):
+                r = src_drate[i] / (bkg_drate[i] + norm * src_drate[i])
 
-                dxr = data[i] * r
+                dxr = r
                 f += dxr
                 dxr *= r
                 fp += dxr
@@ -284,7 +282,7 @@ class FastNormFit:
 
         return norm, conv, iteration
 
-    def solve(self, data, bkg, unit_excess, ue_sum):
+    def solve(self, bkg_drate, src_drate, n_s):
         """
         Compute the Poisson log-likelihood test statistic (TS)
         associated with the best fit of observation data to the
@@ -304,15 +302,12 @@ class FastNormFit:
 
         Parameters
         ----------
-        data : np.ndarray of float
-          Observed counts
-        bkg : np.ndarray of float
-          Background model estimates
-        unit_excess : np.ndarray of float
-          Expected excess per normalization unit
-        ue_sum: float
-          Sum of unit excess over *all* cells of CDS (not just
-          those referenced in data/bkg/unit_excess
+        bkg_drate (array): Background differential rate estimate
+                for each event; every element should be > 0
+        src_drate (array): Source unit differential rate estimate
+                for each event assuming unit intensity; same size as
+                bkg_drate
+        n_s (float): *Total* source event count assuming unit intensity
 
         Returns
         ------
@@ -330,9 +325,9 @@ class FastNormFit:
 
         """
 
-        norm = data.dtype.type(0)
+        norm = src_drate.dtype.type(0)
 
-        dts0 = self.d1ts(data, bkg, unit_excess, ue_sum, norm)
+        dts0 = self.d1ts(bkg_drate, src_drate, n_s, norm)
 
         if dts0 < 0:
             # Underfluctuation
@@ -341,7 +336,7 @@ class FastNormFit:
             # Poisson Likelihood. When negative norm is allowed, we
             # assume that we are in the Gaussian regime
 
-            ddts0 = self.d2ts(data, bkg, unit_excess, norm)
+            ddts0 = self.d2ts(bkg_drate, src_drate, norm)
 
             if self.allow_negative:
                 ts   = 0.5 * dts0 * dts0 / ddts0
@@ -360,17 +355,18 @@ class FastNormFit:
             return (ts, norm, norm_err, False)
 
         # Newton's method
-        norm, conv, n_iters = self.newton_loop(data, bkg, unit_excess, ue_sum,
-                                               self.max_iter, self.conv_frac_tol)
+        norm, conv, n_iters = self.newton_loop(bkg_drate, src_drate, n_s,
+                                               self.max_iter,
+                                               self.conv_frac_tol)
 
         # One extra step using Halley's method to avoid bias
-        norm += self.halley_stepsize(data, bkg, unit_excess, ue_sum, norm)
+        norm += self.halley_stepsize(bkg_drate, src_drate, n_s, norm)
 
         # Compute ts, norm error and checks
-        ts = self.ts(data, bkg, unit_excess, ue_sum, norm)
+        ts = self.ts(bkg_drate, src_drate, n_s, norm)
 
         # estimated error in norm
-        norm_err = np.sqrt(-2/self.d2ts(data, bkg, unit_excess, norm))
+        norm_err = np.sqrt(-2/self.d2ts(bkg_drate, src_drate, norm))
 
         # sanity checks
         failed = (not conv or norm < 0)
