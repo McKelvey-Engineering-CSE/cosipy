@@ -308,18 +308,18 @@ class FastTSMap():
 
         data_type = self._rsp_diff_eff_area.dtype
 
-        ev_Em  = event_dict['Em'].astype(data_type, copy=False),
-        ev_Phi = event_dict['Phi'].astype(data_type, copy=False),
+        ev_Em  = event_dict['Em'].astype(data_type, copy=False)
+        ev_Phi = event_dict['Phi'].astype(data_type, copy=False)
         ev_PsiChi = event_dict['PsiChi'].astype(data_type, copy=False)
 
         # convert event PsiChi, which is array of [lon, lat] in
         # degrees, to arrays of lon and co-lat in degrees
-        ev_lon   = ev_PsiChi[0]
-        ev_colat = 90 - ev_PsiChi[1]
+        ev_lon = ev_PsiChi[0]
+        ev_lat = ev_PsiChi[1]
 
         events = (ev_Em, ev_Phi,
-                  SkyCoord(l = ev_colat, b = ev.lon,
-                           unit = u.deg, frame = SpacecraftFrame()))
+                  SkyCoord(lat = ev_lat, lon = ev_lon,
+                           frame = SpacecraftFrame()))
         event_times = event_dict['time']
 
         # use integration points corresponding to center of each Ei bin
@@ -332,7 +332,7 @@ class FastTSMap():
         bkg_model = bkg_model.to_dense(copy=False).project(self.cds_order).astype(data_type, copy=False)
 
         # Divide out volume of each bkg model pixel to get diff effective area
-        bkg_model /= self.get_cds_volume(bkg_model)
+        bkg_model /= self._get_cds_volume(bkg_model)
 
         # Using the CDS values for each event, compute bkg_drates array
         bkg_drates = bkg_model.interp(events)
@@ -534,8 +534,7 @@ class FastTSMap():
         return chi2.ppf(containment, df=2)
 
 
-    @staticmethod
-    def _get_cds_volume(hist):
+    def _get_cds_volume(self, hist):
         """
         Get volume for each element of one CDS-sized chunk
         of Histogram hist.  We assume that hist has the
@@ -565,7 +564,6 @@ class FastTSMap():
         return np.broadcast_to(vol[:,:,None], hist.axes[self.cds_order].shape)
 
 
-    @staticmethod
     def _load_response(self, response):
         """
         Load instrument response into memory and convert to the elements
@@ -591,7 +589,7 @@ class FastTSMap():
         effective_area = rsp.project('NuLambda', 'Ei')
 
         # get voxel volumes for CDS subspace
-        vol = FastTSMap.get_cds_volume(rsp)
+        vol = self._get_cds_volume(rsp)
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
