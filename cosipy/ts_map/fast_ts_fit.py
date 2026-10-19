@@ -1,3 +1,13 @@
+# PSICHI is in local coordinates.  How do we set the
+# event frame so we can interpolate on the PsiChi
+# axis? Just setting SpacecraftFrame() without
+# an attitude doesn't seemt o work.
+#
+# Should we use the attitude for the event
+# to define the SpacecraftFrame if in local
+# coords?  Should we set it as galactic if
+# using a GalacticResponse?
+
 from pathlib import Path
 
 from enum import Enum
@@ -211,7 +221,7 @@ class FastTSMap():
 
             # convert source dir to vector SkyCoord for interp
             event_src_lon, event_src_colat = self._cart_to_polar(source)
-            event_src = SkyCoord(l=[event_src_colat], b=[event_src_lon],
+            event_src = SkyCoord(b=[np.pi/2 - event_src_colat], l=[event_src_lon],
                                  unit = u.rad, frame="galactic")
 
             # convert from singleton 1D array to scalar
@@ -245,7 +255,7 @@ class FastTSMap():
             # Histogram.interp does not work if some dimensions are
             # scalars and other vectors -- may fail, may return
             # garbage! Make sure e is a vector.
-            eff_area += self._rsp_eff_area.interp(src, [e]) * f
+            eff_area += self._rsp_eff_area.interp(src, np.atleast_1d(e)) * f
 
         return eff_area
 
@@ -312,24 +322,22 @@ class FastTSMap():
         ev_Phi = event_dict['Phi'].astype(data_type, copy=False)
         ev_PsiChi = event_dict['PsiChi'].astype(data_type, copy=False)
 
-        # convert event PsiChi, which is array of [lon, lat] in
-        # degrees, to arrays of lon and co-lat in degrees
         ev_lon = ev_PsiChi[0]
         ev_lat = ev_PsiChi[1]
 
         events = (ev_Em, ev_Phi,
-                  SkyCoord(lat = ev_lat, lon = ev_lon,
-                           frame = SpacecraftFrame()))
+                  SkyCoord(b = ev_lat, l = ev_lon, frame = "galactic"))
         event_times = event_dict['time']
 
         # use integration points corresponding to center of each Ei bin
         ei_sum_pts = (
             spectral_flux.axes['Ei'].centers.astype(data_type, copy=False),
-            spectral_flux.astype(data_type, copy=False)
+            spectral_flux.astype(data_type, copy=False).contents
         )
 
         # Get the background event rate model
         bkg_model = bkg_model.to_dense(copy=False).project(self.cds_order).astype(data_type, copy=False)
+        bkg_model.axes["PsiChi"].coordsys = "galactic"
 
         # Divide out volume of each bkg model pixel to get diff effective area
         bkg_model /= self._get_cds_volume(bkg_model)
@@ -561,7 +569,7 @@ class FastTSMap():
 
         # Replicate vol for each PsiChi slice to make up full
         # CDS-sized volume array.
-        return np.broadcast_to(vol[:,:,None], hist.axes[self.cds_order].shape)
+        return np.broadcast_to(vol[:,:,None], hist.axes[self.cds_order].shape) * u.sr
 
 
     def _load_response(self, response):
@@ -583,6 +591,8 @@ class FastTSMap():
 
         # read the response matrix into memory
         rsp = response.to_dr()
+        rsp.axes["NuLambda"].coordsys = "galactic"
+        rsp.axes["PsiChi"].coordsys = "galactic"
 
         # sum over all but source and Ei dims
         # to get effective area
