@@ -249,9 +249,7 @@ for ax in bkg_model.axes.labels:
 
 
 # create mapping object
-mapper = MOCTSMap(response,
-                  cds_frame="galactic",
-                  response_in_memory = True)
+mapper = MOCTSMap(response, orientation = None)
 
 moc_strategy = \
     MOCTSMap.PaddingStrategy(
@@ -311,31 +309,27 @@ for i, signal_path in enumerate(sources):
 
     timer_start = time.time()
 
-    # compute total expected bg fluence during transient
-    # based on estimated end time
-    bkg_model_scaled *= te - ts
-
     # compute (rough!) Ei spectral flux approximation as a histogram of the
     # Em values in the observed events
     spectral_flux, _ = np.histogram(events["Em"],
-                                    bins = response.axes["Em"].edges)
-    spectral_flux = Histogram(response.axes["Em"],
+                                    bins = response.axes["Ei"].edges)
+    spectral_flux = Histogram(response.axes["Ei"],
                               spectral_flux,
                               unit=1/(u.s * u.cm**2),
                               dtype=np.float32)
 
-    #m_llrs = mapper.fit_unbinned(ts, te, events, bkg_model_scaled,
-    #                             spectral_flux,
-    #                             nside = MAP_NSIDE,
-    #                             cpu_cores = NUM_CPUS,
+    #m_llrs = mapper.fit(ts, te, events, bkg_model_scaled,
+    #                    spectral_flux,
+    #                    nside = MAP_NSIDE,
+    #                    cpu_cores = NUM_CPUS,
     #m_pix = hp.nest2uniq(nside=MAP_NSIDE,
     #                     ipix=np.arange(len(m_llrs), dtype=int))
 
-    m_llrs, m_pix = mapper.fit_unbinned(ts, te, events, bkg_model_scaled,
-                                        spectral_flux,
-                                        max_nside = MAP_NSIDE,
-                                        strategy = moc_strategy,
-                                        cpu_cores = NUM_CPUS)
+    m_llrs, m_pix = mapper.fit(ts, te, events, bkg_model_scaled,
+                               spectral_flux,
+                               max_nside = MAP_NSIDE,
+                               strategy = moc_strategy,
+                               cpu_cores = NUM_CPUS)
     timer_end = time.time()
 
     mapping_time = timer_end - timer_start

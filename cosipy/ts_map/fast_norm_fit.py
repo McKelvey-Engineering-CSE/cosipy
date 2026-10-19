@@ -381,4 +381,4 @@ class FastNormFit:
                 #Assumed to be a numerical error
                 ts = 0
 
-        return (ts, norm, norm_err, failed, n_iters)
+        return (ts, norm, norm_err, failed)

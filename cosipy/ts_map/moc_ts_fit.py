@@ -19,12 +19,7 @@ class MOCTSMap(FastTSMap):
     Multi-resolution source mapping.
     """
 
-    def __init__(self, response,
-                 orientation = None,
-                 cds_frame = "local",
-                 energy_channel = None,
-                 max_cache_size = None,
-                 response_in_memory = False):
+    def __init__(self, response, orientation = None):
         """
         Initialize the instance of a TS map fit.
 
@@ -32,35 +27,20 @@ class MOCTSMap(FastTSMap):
         ----------
         response : FullDetectorResponse or GalacticResponse
             Detector response
-        orientation : cosipy.SpacecraftFile, optional
-            Orientation history of spacecraft; required for "local"
-            cds_frame, not used if frame is "galactic"
-        cds_frame : str, optional
-            frame of directions used for PsiChi axis of CDS.  One of
-            "local" (frame attached to spacecraft) or "galactic".
-            Default is local.
-        energy_channel : 2-element list, of form
-                         [lower_channel, upper_channel], optional
-            Energy (Em) channels to use in fitting (Python range
-            lower_channel:upper_channel). If not specified, use all
-            Em channels.
-        max_cache_size : int, optional
-            Maximum number of entries to store in PSRCache; if None,
-            no limit
+        orientation : cosipy.SpacecraftHistory, optional
+            Orientation history of spacecraft. If provided,
+            events are assumed to be local CDS frame; if
+            not, they are assumed to be in galactic frame.
 
         """
 
-        super().__init__(response,
-                         orientation = orientation,
-                         cds_frame = cds_frame,
-                         energy_channel = energy_channel,
-                         max_cache_size = max_cache_size,
-                         response_in_memory = response_in_memory)
-
+        super().__init__(response, orientation = orientation)
 
     class Strategy:
         """
-        A generic strategy API for selecting pixels to refine in a moc map.
+        A generic strategy API for selecting pixels to refine in a moc
+        map.
+
         """
 
         def __call__(self, ts, pixels, nside):
@@ -159,126 +139,9 @@ class MOCTSMap(FastTSMap):
 
             return hi_mask
 
-    def fit(self, data, bkg_model, spectral_flux,
+    def fit(self, ts, te, events, bkg_model, spectral_flux,
             max_nside = 16, init_nside = 1, strategy = None,
             cpu_cores = None):
-        """
-        Construct a multi-resolution map of ts statistics, selectively
-        refining the highest-scoring pixels.
-
-        Parameters
-        ----------
-        data : histpy.Histogram
-            Observed data, which includes counts from both signal and
-            background.
-        bkg_model : histpy.Histogram
-            Model used to estimate background counts in observed data
-        spectral_flux : np.ndarray of float
-            Integrated spectral flux of source in response's Ei bins
-        max_nside : int, optional
-          highest possible nside reached during refinement (default 16)
-        init_nside : int, optional
-          lowest nside used in map (default 1)
-        strategy : MOCTSMap.Strategy subclass, optional
-          strategy to use in selecting pixels to refine. If None,
-          default to TopKStrategy with k=8
-        cpu_cores : int, optional
-          number of processors to use (default: do not restrict)
-
-        Returns
-        -------
-        ts : np.ndarray
-          ts statistics for each pixel in map
-        uniqs : np.ndarray of int
-          uniq pixel IDs for each output pixel in map
-
-        """
-
-        def refine(pix):
-            """
-            Given pixels in NEST format, expand each to
-            its four sub-pixels at the next nside.
-            """
-
-            res = np.tile(pix, 4)
-            res *= 4
-
-            n = len(pix)
-            res[n:2*n]   += 1
-            res[2*n:3*n] += 2
-            res[3*n:]    += 3
-
-            return res
-
-        if strategy is None:
-            self.strategy = self.PaddingStrategy(self.ContainmentStrategy(0.999))
-        else:
-            self.strategy = strategy
-
-        if cpu_cores is not None:
-            numba.set_num_threads(min(cpu_cores,
-                                      numba.config.NUMBA_NUM_THREADS))
-
-        data_cds_array, bkg_model_cds_array, psr_cache = \
-            self._prepare_inputs(data, bkg_model, spectral_flux)
-
-        all_pix = []
-        all_ts = []
-
-        # initially, compute ts for all pixels at minimum nside
-        nside = init_nside
-        pixels = np.arange(hp.nside2npix(init_nside), dtype=int)
-
-        while nside <= max_nside:
-
-            if self._cds_frame == FastTSMap.Frame.LOCAL:
-                # compute possible source dirs in same frame
-                # we will use to translate them to local-frame paths
-                hyp_frame = self._orientation.attitude.frame
-            else: # galactic frame
-                hyp_frame = "galactic"
-
-            src_locs = self._get_hypothesis_coords(nside, pixels,
-                                                   coordsys=hyp_frame)
-
-            results = [
-                self._fit_one_direction(source,
-                                        self._orientation,
-                                        data_cds_array,
-                                        bkg_model_cds_array,
-                                        psr_cache)[0]
-                for source in src_locs
-            ]
-
-            ts = np.array(results)
-
-            if nside == max_nside:
-                # Done -- save all remaining pixels and their values
-                all_pix.append(hp.nest2uniq(nside, pixels))
-                all_ts.append(ts)
-                break
-
-            hi_mask = self.strategy(ts, pixels, nside)
-
-            # For pixels that we will *not* refine, compute their
-            # unique indices and save them.
-            lo_mask = ~hi_mask
-            lo_pix = hp.nest2uniq(nside, pixels[lo_mask])
-            lo_ts  = ts[lo_mask]
-
-            all_pix.append(lo_pix)
-            all_ts.append(lo_ts)
-
-            # Split pixels that we *will* refine down to next nside
-            pixels = refine(pixels[hi_mask])
-
-            nside *= 2
-
-        return np.concatenate(all_ts), np.concatenate(all_pix)
-
-    def fit_unbinned(self, ts, te, events, bkg_model, spectral_flux,
-                     max_nside = 16, init_nside = 1, strategy = None,
-                     cpu_cores = None):
         """
         Construct a multi-resolution map of ts statistics, selectively
         refining the highest-scoring pixels.
@@ -293,8 +156,8 @@ class MOCTSMap(FastTSMap):
             Observed events for transient and background combined.
         bkg_model : histpy.Histogram
             Model used to estimate background counts in observed data
-        spectral_flux : np.ndarray of float
-            Integrated spectral flux of source in response's Ei bins
+        spectral_flux : Histogram
+            Integrated spectral fux of source in response's Ei bins
         max_nside : int, optional
           highest possible nside reached during refinement (default 16)
         init_nside : int, optional
@@ -345,8 +208,8 @@ class MOCTSMap(FastTSMap):
         else:
             orientation = None
 
-        data_cds_array, bkg_model_cds_array, psr_cache = \
-            self._prepare_inputs_unbinned(events, bkg_model, spectral_flux)
+        events, ei_sum_pts, bkg_drate = \
+            self._prepare_inputs(events, bkg_model, spectral_flux):
 
         all_pix = []
         all_ts = []
@@ -369,10 +232,10 @@ class MOCTSMap(FastTSMap):
 
             results = [
                 self._fit_one_direction(source,
+                                        events,
                                         orientation,
-                                        data_cds_array,
-                                        bkg_model_cds_array,
-                                        psr_cache)[0]
+                                        bkg_drates,
+                                        ei_sum_pts)[0]
                 for source in src_locs
             ]
 
