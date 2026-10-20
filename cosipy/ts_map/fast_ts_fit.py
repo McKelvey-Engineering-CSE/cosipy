@@ -225,6 +225,11 @@ class FastTSMap():
                                  l=[event_src_lon],
                                  unit = u.rad, frame="galactic")
 
+            # filter out any directions not within our partial HEALPix grid
+            bins, _ = self._rsp_eff_area.axes["NuLambda"].interp_weights(event_src)
+            if np.any(bins >= self._rsp_eff_area.axes["NuLambda"].nbins):
+                return (0., 0., 0., False)
+
             # convert from singleton 1D array to scalar
             n_s = self._event_rate(event_src, ei_sum_pts)[0]
 
@@ -299,9 +304,10 @@ class FastTSMap():
             # Histogram.interp does not work if some dimensions are
             # scalars and other vectors -- may fail, may return
             # garbage! Make sure e is a vector.
-            drates += self._rsp_diff_eff_area.interp((event_src,
-                                                      np.atleast_1d(e),
-                                                      *event_cds)) * f
+
+            drates += self._rsp_diff_eff_area.interp(event_src,
+                                                     np.atleast_1d(e),
+                                                     *event_cds) * f
 
         return drates
 
