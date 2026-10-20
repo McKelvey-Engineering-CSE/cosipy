@@ -214,28 +214,32 @@ class FastTSMap():
             # compute spectrum-averaged effective area for each time
             # step and average them using weights for each visible
             # time bin of attitude history
-            n_s = np.sum(self._effective_area(ns_src[src_vis], ei_sum_pts) *
+            n_s = np.sum(self._event_rate(ns_src[src_vis], ei_sum_pts) *
                          self._ns_weights[src_vis])
 
         else: # galactic frame
 
             # convert source dir to vector SkyCoord for interp
             event_src_lon, event_src_colat = self._cart_to_polar(source)
-            event_src = SkyCoord(b=[np.pi/2 - event_src_colat], l=[event_src_lon],
+            event_src = SkyCoord(b=[np.pi/2 - event_src_colat],
+                                 l=[event_src_lon],
                                  unit = u.rad, frame="galactic")
 
             # convert from singleton 1D array to scalar
-            n_s = self._effective_area(event_src, ei_sum_pts)[0]
+            n_s = self._event_rate(event_src, ei_sum_pts)[0]
 
-        src_drates = self._differential_effective_area(events, event_src, ei_sum_pts)
+        src_drates = self._diff_event_rate(event_src, events, ei_sum_pts)
 
         return self._fnf.solve(bkg_drates, src_drates, n_s)
 
 
-    def _effective_area(self, src, ei_sum_pts):
+    def _event_rate(self, src, ei_sum_pts):
         """
-        Compute effective area for each source direction, averaged over
-        spectral flux distribution.
+        Compute rate of observed events for an array of source
+        directions.  Event rate is effective area (cm^2) times
+        incident flux (events / cm^2 / s).  Average the rate over the
+        energy/flux values in ei_sum_pts.
+
 
         PARAMETERS
         ----------
@@ -246,10 +250,12 @@ class FastTSMap():
 
         RETURNS
         -------
-        array of average effective area per source direction
+        array of event rates per source direction
+
         """
 
-        eff_area = np.zeros(len(src), dtype=self._rsp_eff_area.dtype)
+        eff_area = np.zeros(len(src),
+                            dtype=self._rsp_eff_area.dtype) * 1/u.s
 
         for e, f in zip(*ei_sum_pts):
             # Histogram.interp does not work if some dimensions are
@@ -259,35 +265,45 @@ class FastTSMap():
 
         return eff_area
 
-    def _differential_effective_area(self, events, event_src, ei_sum_pts):
+    def _diff_event_rate(self, event_src, event_cds, ei_sum_pts):
         """
-        Compute differential effective area for each event, averaged over
-        spectral flux distribution.
+        Compute differential rates for one or more events, each with
+        its own source direction. For event d, its differential rate
+        assuming incident energy Ei is its differential effective
+        area (cm^2/sr) given Ei times incident flux (ev / cm&2 / s)
+        at Ei.  Average the differential rate over the energy/flux
+        values in ei_sum_pts.
 
         PARAMETERS
         ----------
-        events : tuple of arrays
-           CDS coordinates of each event
         event_src : SkyCoord [vectorized]
            source direction for each event
+        event_cds : tuple of arrays
+           CDS coordinates of each event
         ei_sum_pts: 2-tuple of arrays
            Tuple of (energy, flux) arrays for integrating over Ei
 
         RETURNS
         -------
-        array of average differential effective area per event
+        array of differential rates per event
 
         """
 
-        diff_eff_area = np.zeros(len(event_src), self._rsp_diff_eff_area.dtype)
+        # one set of CDS values per event
+        n_events = len(event_cds[0])
+
+        drates = np.zeros(n_events,
+                          dtype=self._rsp_diff_eff_area.dtype) * 1/u.s
 
         for e, f in zip(*ei_sum_pts):
             # Histogram.interp does not work if some dimensions are
             # scalars and other vectors -- may fail, may return
             # garbage! Make sure e is a vector.
-            diff_eff_area += self._rsp_diff_eff_area.interp((event_src, [e], *events)) * f
+            drates += self._rsp_diff_eff_area.interp((event_src,
+                                                      np.atleast_1d(e),
+                                                      *event_cds)) * f
 
-        return diff_eff_area
+        return drates
 
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
         """
@@ -337,6 +353,8 @@ class FastTSMap():
 
         # Get the background event rate model
         bkg_model = bkg_model.to_dense(copy=False).project(self.cds_order).astype(data_type, copy=False)
+
+        # FIXME: for now, force this to galactic
         bkg_model.axes["PsiChi"].coordsys = "galactic"
 
         # Divide out volume of each bkg model pixel to get diff effective area
@@ -591,6 +609,8 @@ class FastTSMap():
 
         # read the response matrix into memory
         rsp = response.to_dr()
+
+        # FIXME: for now, force these to galactic
         rsp.axes["NuLambda"].coordsys = "galactic"
         rsp.axes["PsiChi"].coordsys = "galactic"
 
