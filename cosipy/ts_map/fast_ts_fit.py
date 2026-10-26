@@ -76,7 +76,7 @@ class FastTSMap():
 
         # Load response and its effective area into memory.
 
-        self._rsp_diff_eff_area, self._rsp_eff_area = \
+        self._rsp_axes, self._rsp_diff_eff_area, self._rsp_eff_area = \
             self._load_response(response)
 
         self._fnf = fnf(max_iter=1000)
@@ -213,13 +213,13 @@ class FastTSMap():
             # convert single source dir to scalar lon/colat
             src_lon, src_colat = self._cart_to_polar(source)
 
-            src_intpts = self._rsp_eff_area.axes["NuLambda"].interp_weights([src_colat],
-                                                                            [src_lon],
-                                                                            lonlat=False)
+            src_intpts = self._rsp_axes["NuLambda"].interp_weights([src_colat],
+                                                                   [src_lon],
+                                                                   lonlat=False)
 
             # filter out any directions not within our partial HEALPix grid
             src_bins, src_weights = src_intpts
-            if np.any(src_bins >= self._rsp_eff_area.axes["NuLambda"].nbins):
+            if np.any(src_bins >= self._rsp_axes["NuLambda"].nbins):
                 return (0., 0., 0., False)
 
             # convert from singleton 1D array to scalar
@@ -234,9 +234,9 @@ class FastTSMap():
 
         # compute interpolators for each CDS axis
         event_cds_intpts = (
-            self._rsp_diff_eff_area.axes["Em"].interp_weights(events[0]),
-            self._rsp_diff_eff_area.axes["Phi"].interp_weights(events[1]),
-            self._rsp_diff_eff_area.axes["PsiChi"].interp_weights(*events[2], lonlat=True)
+            self._rsp_axes["Em"].interp_weights(events[0]),
+            self._rsp_axes["Phi"].interp_weights(events[1]),
+            self._rsp_axes["PsiChi"].interp_weights(*events[2], lonlat=True)
         )
 
         src_drates = self._diff_event_rate(event_src_intpts, event_cds_intpts, ei_sum_pts)
@@ -273,7 +273,7 @@ class FastTSMap():
 
         _, ei_intpts, ei_fluxes = ei_sum_pts
 
-        rates = self._event_rate_impl(self._rsp_eff_area.contents.value,
+        rates = self._event_rate_impl(self._rsp_eff_area,
                                       (src_intpts,), ei_intpts, ei_fluxes)
 
         return u.Quantity(rates, unit = 1/u.s, copy=False)
@@ -358,7 +358,7 @@ class FastTSMap():
 
         _, ei_intpts, ei_fluxes = ei_sum_pts
 
-        drates = self._diff_event_rate_impl(self._rsp_diff_eff_area.contents.value,
+        drates = self._diff_event_rate_impl(self._rsp_diff_eff_area,
                                             (event_src_intpts,) + event_cds_intpts,
                                             ei_intpts, ei_fluxes)
 
@@ -451,7 +451,7 @@ class FastTSMap():
 
         # use integration points corresponding to center of each Ei bin
         ei_energies = spectral_flux.axes['Ei'].centers.astype(data_type, copy=False)
-        ei_intpts = self._rsp_diff_eff_area.axes['Ei'].interp_weights(ei_energies)
+        ei_intpts = self._rsp_axes['Ei'].interp_weights(ei_energies)
         ei_fluxes = spectral_flux.astype(data_type, copy=False).contents.value
         ei_sum_pts = (ei_energies, ei_intpts, ei_fluxes)
 
@@ -732,7 +732,7 @@ class FastTSMap():
         # differential effective area.
         rsp /= np.broadcast_to(vol, rsp.shape)
 
-        return rsp, effective_area
+        return rsp.axes, rsp.contents.value, effective_area.contents.value
 
     @staticmethod
     @numba.jit(nopython=True, fastmath=True, nogil=True, parallel=True)
