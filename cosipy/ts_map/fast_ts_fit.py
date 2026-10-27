@@ -140,7 +140,8 @@ class FastTSMap():
         return lon, colat
 
     def _fit_one_direction(self, source, events, orientation,
-                           bkg_drates, ei_sum_pts):
+                           bkg_drates, event_cds_intpts_pre,
+                           ei_sum_pts):
         """
         Perform a TS fit of data for a single source direction
 
@@ -233,14 +234,12 @@ class FastTSMap():
             )
 
         # compute interpolators for each CDS axis
-        event_cds_intpts = (
-            self._rsp_axes["Em"].interp_weights(events[0]),
-            self._rsp_axes["Phi"].interp_weights(events[1]),
-            self._rsp_axes["PsiChi"].interp_weights(*events[2], lonlat=True)
+        event_cds_intpts = event_cds_intpts_pre + (
+            self._rsp_axes["PsiChi"].interp_weights(*events[2], lonlat=True),
         )
         src_drates = self._diff_event_rate(event_src_intpts, event_cds_intpts, ei_sum_pts)
 
-        return self._fnf.solve(bkg_drates, src_drates, n_s.value)
+        return self._fnf.solve(bkg_drates, src_drates, n_s)
 
 
     def _event_rate(self,
@@ -478,6 +477,12 @@ class FastTSMap():
             event_times = event_times[nz_mask]
             bkg_drates = bkg_drates[nz_mask]
 
+        # these can be precomputed indepednet of source dir
+        event_cds_intpts_pre = (
+            self._rsp_axes["Em"].interp_weights(events[0]),
+            self._rsp_axes["Phi"].interp_weights(events[1]),
+        )
+
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 
             # compute attitude transforms from galactic to local source
@@ -501,7 +506,7 @@ class FastTSMap():
             ns_weights = ns_ivals / np.sum(ns_ivals)
             self._ns_weights = ns_weights.astype(data_type, copy=False)
 
-        return events, ei_sum_pts, bkg_drates
+        return events, bkg_drates, event_cds_intpts_pre, ei_sum_pts
 
     def fit(self, ts, te, events, bkg_model, spectral_flux,
             nside = 16, cpu_cores = None):
@@ -549,7 +554,7 @@ class FastTSMap():
             hyp_frame = "galactic"
 
 
-        events, ei_sum_pts, bkg_drates = \
+        events, bkg_drates, event_cds_intpts_pre, ei_sum_pts = \
             self._prepare_inputs(events, bkg_model, spectral_flux)
 
         hypothesis_coords = self._get_hypothesis_coords(nside,
@@ -560,6 +565,7 @@ class FastTSMap():
                                     events,
                                     orientation,
                                     bkg_drates,
+                                    event_cds_intpts_pre,
                                     ei_sum_pts)[0]
             for source in hypothesis_coords
         ]

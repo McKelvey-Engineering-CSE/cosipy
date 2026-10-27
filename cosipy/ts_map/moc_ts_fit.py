@@ -208,7 +208,7 @@ class MOCTSMap(FastTSMap):
         else:
             orientation = None
 
-        events, ei_sum_pts, bkg_drates = \
+        events, bkg_drates, event_cds_intpts_pre, ei_sum_pts = \
             self._prepare_inputs(events, bkg_model, spectral_flux)
 
         all_pix = []
@@ -235,6 +235,7 @@ class MOCTSMap(FastTSMap):
                                         events,
                                         orientation,
                                         bkg_drates,
+                                        event_cds_intpts_pre,
                                         ei_sum_pts)[0]
                 for source in src_locs
             ]
