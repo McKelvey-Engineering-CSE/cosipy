@@ -133,11 +133,11 @@ def read_unbinned_events(data_path, max_events = None):
 
     data = h5py.File(data_path)
 
-    # read event data
-    events = { field : np.array(data[field])
+    # read event data and store in float64, which is what we expect
+    # the response axes' edges to be.
+    events = { field : np.array(data[field], dtype=np.float64)
                for field in ("time", "Em", "Phi", "Psi", "Chi") }
 
-    events["time"] = events["time"].astype(np.float64)
     if "time_offset" in data.attrs:
         events["time"] += data.attrs["time_offset"]
 

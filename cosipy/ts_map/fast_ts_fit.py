@@ -219,7 +219,7 @@ class FastTSMap():
 
             # filter out any directions not within our partial HEALPix grid
             src_bins, src_weights = src_intpts
-            if np.any(src_bins >= self._rsp_axes["NuLambda"].nbins):
+            if np.max(src_bins) >= self._rsp_axes["NuLambda"].nbins:
                 return (0., 0., 0., False)
 
             # convert from singleton 1D array to scalar
@@ -238,10 +238,9 @@ class FastTSMap():
             self._rsp_axes["Phi"].interp_weights(events[1]),
             self._rsp_axes["PsiChi"].interp_weights(*events[2], lonlat=True)
         )
-
         src_drates = self._diff_event_rate(event_src_intpts, event_cds_intpts, ei_sum_pts)
 
-        return self._fnf.solve(bkg_drates, src_drates, n_s)
+        return self._fnf.solve(bkg_drates, src_drates, n_s.value)
 
 
     def _event_rate(self,
@@ -276,7 +275,7 @@ class FastTSMap():
         rates = self._event_rate_impl(self._rsp_eff_area,
                                       (src_intpts,), ei_intpts, ei_fluxes)
 
-        return u.Quantity(rates, unit = 1/u.s, copy=False)
+        return u.Quantity(rates, unit = u.Hz, copy=False)
 
     '''
     def _event_rate(self, src, ei_sum_pts):
@@ -362,7 +361,7 @@ class FastTSMap():
                                             (event_src_intpts,) + event_cds_intpts,
                                             ei_intpts, ei_fluxes)
 
-        return u.Quantity(drates, unit = 1/u.s, copy=False)
+        return u.Quantity(drates, unit = u.Hz, copy=False)
 
     '''
     def _diff_event_rate(self, event_src, event_cds, ei_sum_pts):
@@ -437,9 +436,9 @@ class FastTSMap():
 
         data_type = self._rsp_diff_eff_area.dtype
 
-        ev_Em  = event_dict['Em'].astype(data_type, copy=False)
-        ev_Phi = event_dict['Phi'].astype(data_type, copy=False)
-        ev_PsiChi = event_dict['PsiChi'].astype(data_type, copy=False)
+        ev_Em  = event_dict['Em']
+        ev_Phi = event_dict['Phi']
+        ev_PsiChi = event_dict['PsiChi']
 
         ev_lon = ev_PsiChi[0]
         ev_lat = ev_PsiChi[1]
@@ -450,9 +449,9 @@ class FastTSMap():
         event_times = event_dict['time']
 
         # use integration points corresponding to center of each Ei bin
-        ei_energies = spectral_flux.axes['Ei'].centers.astype(data_type, copy=False)
+        ei_energies = spectral_flux.axes['Ei'].centers
         ei_intpts = self._rsp_axes['Ei'].interp_weights(ei_energies)
-        ei_fluxes = spectral_flux.astype(data_type, copy=False).contents.value
+        ei_fluxes = spectral_flux.contents.value.astype(data_type, copy=False)
         ei_sum_pts = (ei_energies, ei_intpts, ei_fluxes)
 
         # Get the background event rate model
@@ -466,7 +465,9 @@ class FastTSMap():
 
         # Using the CDS values for each event, compute bkg_drates array
         # FIXME: accelerate interpolation here (probably not critical)
-        bkg_drates = bkg_model.interp(events0)
+        # NB: we have to cast to restore type to that of bkg_model;
+        # this hsould be fixed in histpy
+        bkg_drates = bkg_model.interp(events0).astype(data_type)
 
         # For events with zero rate in background model, LLR is undefined.
         # Remove these events before proceeding.
