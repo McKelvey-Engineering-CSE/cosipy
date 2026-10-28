@@ -49,7 +49,7 @@ def gen_ml_interp_expr(arr, nbins, is_vector=None, idx_var="i"):
     if is_vector is None:
         per_elt_str = ("",) * len(nbins)
     else:
-        per_elt_str = tuple(f",{idx_var}" if isv else "" for isv in is_vector)
+        per_elt_str = tuple(f"{idx_var}," if isv else "" for isv in is_vector)
 
     def gen_r(idim, prev_bins):
 
@@ -60,8 +60,8 @@ def gen_ml_interp_expr(arr, nbins, is_vector=None, idx_var="i"):
             terms = []
             for j in range(nbins[idim]):
 
-                bins = (prev_bins + (f"b_{idim}[{j}{per_elt_str[idim]}]",))
-                weight = f"w_{idim}[{j}{per_elt_str[idim]}]"
+                bins = (prev_bins + (f"b_{idim}[{per_elt_str[idim]}{j}]",))
+                weight = f"w_{idim}[{per_elt_str[idim]}{j}]"
 
                 expr = gen_r(idim + 1, bins)
                 terms.append(f"({expr}) * {weight}")
@@ -225,8 +225,8 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
     oss.write(indent + "\n")
 
     oss.write(indent + "# numbers of input points and Ei points\n")
-    oss.write(indent + "n_pts = ev_intpts[0][0].shape[-1]\n")
-    oss.write(indent + "n_epts = ei_intpts[0].shape[-1]\n")
+    oss.write(indent + "n_pts = len(ev_intpts[0][0])\n")
+    oss.write(indent + "n_epts = len(ei_intpts[0])\n")
     oss.write(indent + "\n")
 
     oss.write(indent + "# extract bins/weights from each non-Ei dimension\n")
@@ -242,8 +242,8 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
 
     oss.write(indent   + "for i in range(n_pts):\n")
     oss.write(indent*2 +  "for e in range(n_epts):\n")
-    oss.write(indent*3 +   f"b_{ei_pos} = ei_bins[:,e]\n")
-    oss.write(indent*3 +   f"w_{ei_pos} = ei_weights[:,e]\n")
+    oss.write(indent*3 +   f"b_{ei_pos} = ei_bins[e]\n")
+    oss.write(indent*3 +   f"w_{ei_pos} = ei_weights[e]\n")
     oss.write(indent*3 +   "v = " +
               gen_ml_interp_expr("A", nbins, is_vector) +
               "\n")
@@ -255,8 +255,8 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
 
     return oss.getvalue()
 
-s = gen_ml_interp_fun("interp_bkg", (2,2,4), is_vector=(True, True, True))
-print(s)
+#s = gen_ml_interp_fun("interp_bkg", (2,2,4), is_vector=(True, True, True))
+#print(s)
 
 s = gen_ml_interp_fun_with_ei_avg("_event_rate_impl", (4,), ei_pos = 1)
 print(s)

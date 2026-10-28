@@ -171,52 +171,58 @@ class FastTSMap():
             # orientation time bin.
             src_g = SkyCoord(CartesianRepresentation(*source),
                              frame="galactic")
-            src_vis = (orientation.get_source_visibility(src_g) == 1.)
+            src_isvis = (orientation.get_source_visibility(src_g) == 1.)
 
             # determine whether each event is visible
-            event_visible = src_vis[self._event_time_bins]
+            event_isvis = src_isvis[self._event_time_bins]
 
             # if not all events are visible...
-            if not np.all(event_visible):
-                if np.any(event_visible):
+            if not np.all(event_isvis):
+                if np.any(event_isvis):
                     # trim events to just visible subset; invisible
                     # events contribute 0 to LL
-                    events = tuple(dim[event_visible] for dim in events)
-                    event_attitudes = self._event_attitudes[event_visible]
-                    bkg_drates = bkg_drates[event_visible]
+                    events = tuple(dim[event_isvis] for dim in events)
+                    event_attitudes = self._event_attitudes[event_isvis]
+                    bkg_drates = bkg_drates[event_isvis]
                 else:
                     # no visible events -> return 0 LL
                     return (0., 0., 0., False)
             else:
                 event_attitudes = self._event_attitudes
 
-            # compute local-frame source directions for each event
-            event_src_cart = np.dot(event_attitudes, source).T
-            event_src_lon, event_src_colat = self._cart_to_polar(event_src_cart)
-            event_src = SkyCoord(l=event_src_colat, b=event_src_lon,
-                                 unit = u.rad, frame=SpacecraftFrame())
-
             # compute local-frame source directions for each
             # orientation time bin
-            ns_src_cart = np.dot(self._ns_attitudes, source).T
+            ns_src_cart = np.dot(self._ns_attitudes[src_isvis], source).T
             ns_src_lon, ns_src_colat = self._cart_to_polar(ns_src_cart)
-            ns_src = SkyCoord(l=ns_src_colat, b=ns_src_lon,
-                              unit=u.rad, frame=SpacecraftFrame())
+            ns_src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
+                                                    ns_src_colat,
+                                                    ns_src_lon,
+                                                    lonlat=False)
 
             # compute spectrum-averaged effective area for each time
             # step and average them using weights for each visible
             # time bin of attitude history
-            n_s = np.sum(self._event_rate(ns_src[src_vis], ei_sum_pts) *
-                         self._ns_weights[src_vis])
+            n_s = np.sum(self._event_rate(ns_src_intpts, ei_sum_pts) *
+                         self._ns_weights[src_isvis])
+
+            # compute local-frame source directions for each event
+            event_src_cart = np.dot(event_attitudes, source).T
+            event_src_lon, event_src_colat = self._cart_to_polar(event_src_cart)
+            event_src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
+                                                       event_src_colat,
+                                                       event_src_lon,
+                                                       lonlat=False)
 
         else: # galactic frame
 
             # convert single source dir to scalar lon/colat
-            src_lon, src_colat = self._cart_to_polar(source)
+            # extend to array per coordinate to match local behavior
+            src_lon, src_colat = self._cart_to_polar(source[:,None])
 
-            src_intpts = self._rsp_axes["NuLambda"].interp_weights([src_colat],
-                                                                   [src_lon],
-                                                                   lonlat=False)
+            src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
+                                                 src_colat,
+                                                 src_lon,
+                                                 lonlat=False)
 
             # filter out any directions not within our partial HEALPix grid
             src_bins, src_weights = src_intpts
@@ -226,17 +232,26 @@ class FastTSMap():
             # convert from singleton 1D array to scalar
             n_s = self._event_rate(src_intpts, ei_sum_pts)[0]
 
-            # replicate fixed source's interpolators for every event
+            # Replicate fixed source's interpolators for every event
+            # If we are running in this mode regularly, we could
+            # instead codegen a version of diff_event_rate_impl that
+            # only expects a single set of interpolators.  But we
+            # expect to use the other branch in general.
+
             nevents = len(events[0])
             event_src_intpts = (
-                np.broadcast_to(src_bins, (len(src_bins), nevents)),
-                np.broadcast_to(src_weights, (len(src_weights), nevents))
+                np.broadcast_to(src_bins,    (nevents, 4)),
+                np.broadcast_to(src_weights, (nevents, 4))
             )
 
         # compute interpolators for each CDS axis
         event_cds_intpts = event_cds_intpts_pre + (
-            self._rsp_axes["PsiChi"].interp_weights(*events[2], lonlat=True),
-        )
+            self._interp_weights_hp(self._rsp_axes["PsiChi"],
+                                    events[2][0],
+                                    events[2][1],
+                                    lonlat=True),
+            )
+
         src_drates = self._diff_event_rate(event_src_intpts, event_cds_intpts, ei_sum_pts)
 
         return self._fnf.solve(bkg_drates, src_drates, n_s)
@@ -449,7 +464,7 @@ class FastTSMap():
 
         # use integration points corresponding to center of each Ei bin
         ei_energies = spectral_flux.axes['Ei'].centers
-        ei_intpts = self._rsp_axes['Ei'].interp_weights(ei_energies)
+        ei_intpts = self._interp_weights(self._rsp_axes['Ei'], ei_energies)
         ei_fluxes = spectral_flux.contents.value.astype(data_type, copy=False)
         ei_sum_pts = (ei_energies, ei_intpts, ei_fluxes)
 
@@ -479,8 +494,8 @@ class FastTSMap():
 
         # these can be precomputed indepednet of source dir
         event_cds_intpts_pre = (
-            self._rsp_axes["Em"].interp_weights(events[0]),
-            self._rsp_axes["Phi"].interp_weights(events[1]),
+            self._interp_weights(self._rsp_axes["Em"], events[0]),
+            self._interp_weights(self._rsp_axes["Phi"], events[1]),
         )
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
@@ -741,6 +756,26 @@ class FastTSMap():
 
         return rsp.axes, rsp.contents.value, effective_area.contents.value
 
+    def _interp_weights(self, ax, vals):
+
+        bins, weights = ax.interp_weights(vals)
+
+        # FIXME: make weights match dtype of response
+        bins    = np.ascontiguousarray(bins.T, dtype=np.uint64)
+        weights = np.ascontiguousarray(weights.T, dtype=np.float32)
+
+        return bins, weights
+
+    def _interp_weights_hp(self, hpax, theta, phi, lonlat=True):
+
+        bins, weights = hpax.interp_weights(theta, phi, lonlat)
+
+        # FIXME: make weights match dtype of response
+        bins    = np.ascontiguousarray(bins.T, dtype=np.uint64)
+        weights = np.ascontiguousarray(weights.T, dtype=np.float32)
+
+        return bins, weights
+
     @staticmethod
     @numba.jit(nopython=True, fastmath=True, nogil=True, parallel=True)
     def _event_rate_impl(A, ev_intpts, ei_intpts, ei_flux):
@@ -750,8 +785,8 @@ class FastTSMap():
         the interpolators (bins + weights) on each axis of A.
 
         This implementation assumes the following:
-        * number of bins per axis of A: (4, 2)
-        * Ei is on axis 1
+          * number of bins per axis of A: (4, 2)
+          * Ei is on axis 1
 
         The interpolators for each axis are given as pairs (bins,
         weights) whose members are produced by the function
@@ -790,8 +825,8 @@ class FastTSMap():
         """
 
         # numbers of input points and Ei points
-        n_pts = ev_intpts[0][0].shape[-1]
-        n_epts = ei_intpts[0].shape[-1]
+        n_pts = len(ev_intpts[0][0])
+        n_epts = len(ei_intpts[0])
 
         # extract bins/weights from each non-Ei dimension
         b_0, w_0 = ev_intpts[0]
@@ -799,11 +834,11 @@ class FastTSMap():
         ei_bins, ei_weights = ei_intpts
         res = np.zeros(n_pts, dtype=A.dtype)
 
-        for i in range(n_pts):
+        for i in prange(n_pts):
             for e in range(n_epts):
-                b_1 = ei_bins[:,e]
-                w_1 = ei_weights[:,e]
-                v = ((A[b_0[0,i], b_1[0]]) * w_1[0] + (A[b_0[0,i], b_1[1]]) * w_1[1]) * w_0[0,i] + ((A[b_0[1,i], b_1[0]]) * w_1[0] + (A[b_0[1,i], b_1[1]]) * w_1[1]) * w_0[1,i] + ((A[b_0[2,i], b_1[0]]) * w_1[0] + (A[b_0[2,i], b_1[1]]) * w_1[1]) * w_0[2,i] + ((A[b_0[3,i], b_1[0]]) * w_1[0] + (A[b_0[3,i], b_1[1]]) * w_1[1]) * w_0[3,i]
+                b_1 = ei_bins[e]
+                w_1 = ei_weights[e]
+                v = ((A[b_0[i,0], b_1[0]]) * w_1[0] + (A[b_0[i,0], b_1[1]]) * w_1[1]) * w_0[i,0] + ((A[b_0[i,1], b_1[0]]) * w_1[0] + (A[b_0[i,1], b_1[1]]) * w_1[1]) * w_0[i,1] + ((A[b_0[i,2], b_1[0]]) * w_1[0] + (A[b_0[i,2], b_1[1]]) * w_1[1]) * w_0[i,2] + ((A[b_0[i,3], b_1[0]]) * w_1[0] + (A[b_0[i,3], b_1[1]]) * w_1[1]) * w_0[i,3]
                 res[i] += v * ei_flux[e]
 
         return res
@@ -817,8 +852,8 @@ class FastTSMap():
         the interpolators (bins + weights) on each axis of A.
 
         This implementation assumes the following:
-        * number of bins per axis of A: (4, 2, 2, 2, 4)
-        * Ei is on axis 1
+           * number of bins per axis of A: (4, 2, 2, 2, 4)
+           * Ei is on axis 1
 
         The interpolators for each axis are given as pairs (bins,
         weights) whose members are produced by the function
@@ -857,8 +892,8 @@ class FastTSMap():
         """
 
         # numbers of input points and Ei points
-        n_pts = ev_intpts[0][0].shape[-1]
-        n_epts = ei_intpts[0].shape[-1]
+        n_pts = len(ev_intpts[0][0])
+        n_epts = len(ei_intpts[0])
 
         # extract bins/weights from each non-Ei dimension
         b_0, w_0 = ev_intpts[0]
@@ -871,9 +906,9 @@ class FastTSMap():
 
         for i in prange(n_pts):
             for e in range(n_epts):
-                b_1 = ei_bins[:,e]
-                w_1 = ei_weights[:,e]
-                v = (((((A[b_0[0,i], b_1[0], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[0,i], b_1[0], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[0], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[0,i], b_1[0], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[0,i], b_1[0], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[0], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[0] + ((((A[b_0[0,i], b_1[1], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[0,i], b_1[1], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[1], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[0,i], b_1[1], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[0,i], b_1[1], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[0,i], b_1[1], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[1]) * w_0[0,i] + (((((A[b_0[1,i], b_1[0], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[1,i], b_1[0], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[0], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[1,i], b_1[0], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[1,i], b_1[0], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[0], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[0] + ((((A[b_0[1,i], b_1[1], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[1,i], b_1[1], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[1], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[1,i], b_1[1], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[1,i], b_1[1], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[1,i], b_1[1], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[1]) * w_0[1,i] + (((((A[b_0[2,i], b_1[0], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[2,i], b_1[0], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[0], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[2,i], b_1[0], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[2,i], b_1[0], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[0], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[0] + ((((A[b_0[2,i], b_1[1], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[2,i], b_1[1], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[1], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[2,i], b_1[1], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[2,i], b_1[1], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[2,i], b_1[1], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[1]) * w_0[2,i] + (((((A[b_0[3,i], b_1[0], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[3,i], b_1[0], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[0], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[3,i], b_1[0], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[3,i], b_1[0], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[0], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[0] + ((((A[b_0[3,i], b_1[1], b_2[0,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[3,i], b_1[1], b_2[0,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[1], b_2[0,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[0,i] + (((A[b_0[3,i], b_1[1], b_2[1,i], b_3[0,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[0,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[0,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[0,i], b_4[3,i]]) * w_4[3,i]) * w_3[0,i] + ((A[b_0[3,i], b_1[1], b_2[1,i], b_3[1,i], b_4[0,i]]) * w_4[0,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[1,i], b_4[1,i]]) * w_4[1,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[1,i], b_4[2,i]]) * w_4[2,i] + (A[b_0[3,i], b_1[1], b_2[1,i], b_3[1,i], b_4[3,i]]) * w_4[3,i]) * w_3[1,i]) * w_2[1,i]) * w_1[1]) * w_0[3,i]
+                b_1 = ei_bins[e]
+                w_1 = ei_weights[e]
+                v = (((((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + ((((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,0] + (((((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + ((((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,1] + (((((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + ((((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,2] + (((((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + ((((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,0] + (((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,3]]) * w_4[i,3]) * w_3[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0]]) * w_4[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1]]) * w_4[i,1] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,2]]) * w_4[i,2] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,3]]) * w_4[i,3]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,3]
                 res[i] += v * ei_flux[e]
 
         return res
