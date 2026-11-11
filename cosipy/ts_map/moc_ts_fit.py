@@ -19,7 +19,7 @@ class MOCTSMap(FastTSMap):
     Multi-resolution source mapping.
     """
 
-    def __init__(self, response, orientation = None):
+    def __init__(self, response, eff_area, orientation = None):
         """
         Initialize the instance of a TS map fit.
 
@@ -34,7 +34,7 @@ class MOCTSMap(FastTSMap):
 
         """
 
-        super().__init__(response, orientation = orientation)
+        super().__init__(response, eff_area, orientation = orientation)
 
     class Strategy:
         """
@@ -208,7 +208,7 @@ class MOCTSMap(FastTSMap):
         else:
             orientation = None
 
-        events, bkg_drates, event_cds_intpts_pre, ei_sum_pts = \
+        events, bkg_drates, event_cds_intpts_pre, ei_data_for_eff_area, ei_data_for_diff_eff_area = \
             self._prepare_inputs(events, bkg_model, spectral_flux)
 
         all_pix = []
@@ -236,7 +236,8 @@ class MOCTSMap(FastTSMap):
                                         orientation,
                                         bkg_drates,
                                         event_cds_intpts_pre,
-                                        ei_sum_pts)[0]
+                                        ei_data_for_eff_area,
+                                        ei_data_for_diff_eff_area)[0]
                 for source in src_locs
             ]
 
