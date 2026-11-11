@@ -17,6 +17,8 @@ from astropy.coordinates import SkyCoord
 
 from scoords import SpacecraftFrame
 
+from histpy import HealpixAxis
+
 from cosipy import SpacecraftHistory
 
 from .fast_norm_fit import FastNormFit as fnf
@@ -78,6 +80,8 @@ class FastTSMap():
         self.cds_order = tuple(labels[2:])
         if not all(ax in ("Epsilon", "Phi", "Theta", "Zeta") for ax in self.cds_order):
             raise ValueError("Response CDS axes must be (Epsilon, Phi, Theta, Zeta)")
+
+        self.abs_cds_order = ("Em", "Phi", "PsiChi")
 
         # Load response and its effective area into memory.
 
@@ -264,9 +268,9 @@ class FastTSMap():
 
         # compute interpolators for each remaining CDS axis
         ev_cds_intpts = ev_cds_intpts_pre + (
-            self._interp_weights(self._resp_axes["Theta"],
+            self._interp_weights(self._rsp_axes["Theta"],
                                  ev_theta),
-            self._interp_weights(self._resp_axes["Zeta"],
+            self._interp_weights(self._rsp_axes["Zeta"],
                                  ev_zeta),
         )
 
@@ -326,7 +330,7 @@ class FastTSMap():
 
             return p_x, p_y
 
-        phi = np.deg2rad(phi)
+        phi = np.deg2rad(phi).value
 
         cos_phig = np.vecdot(s, c, axis=0)
 
@@ -339,7 +343,10 @@ class FastTSMap():
         zeta = np.atan2(np.vecdot(p_y, c_az, axis=0),
                         np.vecdot(p_x, c_az, axis=0))
 
-        return np.rad2deg(theta), np.rad2deg(zeta)
+        theta = u.Quantity(np.rad2deg(theta), unit=u.deg, copy=False)
+        zeta = u.Quantity(np.rad2deg(zeta), unit=u.deg, copy=False)
+
+        return theta, zeta
 
 
     def _event_rate(self,
@@ -369,7 +376,7 @@ class FastTSMap():
 
         """
 
-        ei_intpts = ei_data_for_eff_Area.ei_int_pts
+        ei_intpts = ei_data_for_eff_area.ei_int_pts
 
         rates = self._event_rate_impl(self._eff_area,
                                       (ev_src_intpts,), ei_intpts)
@@ -563,7 +570,7 @@ class FastTSMap():
         ev_lon, ev_lat = ev_PsiChi
         ev_cvec = polar_to_cart(ev_lon, ev_lat)
 
-        events = (ev_Em, ev_Phi, ev_cvec)
+        events = (ev_Phi, ev_cvec)
         event_times = event_dict['time']
 
         # temporary for non-accelerated background computation
@@ -589,13 +596,13 @@ class FastTSMap():
                                                                 self._rsp_axes['Epsilon'])
 
         # Get the background event rate model
-        bkg_model = bkg_model.to_dense(copy=False).project(self.cds_order).astype(data_type, copy=False)
+        bkg_model = bkg_model.to_dense(copy=False).project(self.abs_cds_order).astype(data_type, copy=False)
 
         # FIXME: for now, force this to galactic
         bkg_model.axes["PsiChi"].coordsys = "galactic"
 
         # Divide out volume of each bkg model pixel to get diff effective area
-        bkg_model /= self._get_cds_volume(bkg_model)
+        bkg_model /= self._get_cds_volume(bkg_model.axes)
 
         # Using the CDS values for each event, compute bkg_drates array
         # FIXME: accelerate interpolation here (probably not critical)
@@ -614,7 +621,7 @@ class FastTSMap():
 
         # these can be precomputed independent of source/Ei parameters
         event_cds_intpts_pre = (
-            self._interp_weights(self._rsp_axes["Phi"], events[1]),
+            self._interp_weights(self._rsp_axes["Phi"], ev_Phi),
         )
 
 
@@ -641,7 +648,7 @@ class FastTSMap():
             ns_weights = ns_ivals / np.sum(ns_ivals)
             self._ns_weights = ns_weights.astype(data_type, copy=False)
 
-            return events, bkg_drates, event_cds_intpts_pre, ei_data_for_ea, ei_data_for_diff_ea
+        return events, bkg_drates, event_cds_intpts_pre, ei_data_for_ea, ei_data_for_diff_ea
 
 
     def _prepare_ei_data_for_ea(self, energies, fluxes, ei_axis):
@@ -958,13 +965,13 @@ class FastTSMap():
 
         PARAMETERS
         ----------
-        hist - Histogram
-           histogram containing CDS as a subspace
+        axes : Axes
+           CDS Axes
 
         RETURNS
         -------
-        vol - array (actually, a view)
-            array with volume of each CDS voxel in CDS dimension order
+        vol - ndarray
+            array with volume of each CDS voxel
 
         """
 
@@ -975,17 +982,14 @@ class FastTSMap():
             if isinstance(ax, HealpixAxis):
                 # Area on a HealPix axis is same for every pixel
                 # because HEALPix pixels have constant area.
-                w = np.repeat(vol, ax.length)
+                w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
             else:
                 w = ax.widths
             widths.append(w)
 
-
         vol = reduce(np.multiply.outer, widths)
 
-        # Replicate vol for each PsiChi slice to make up full
-        # CDS-sized volume array.
-        return vol * u.sr
+        return vol * u.sr # unit of volume
 
 
     def _load_response(self, response):
@@ -1012,7 +1016,7 @@ class FastTSMap():
         rsp.axes["NuLambda"].coordsys = "galactic"
 
         # get voxel volumes for CDS subspace
-        vol = self._get_cds_volume(rsp)
+        vol = self._get_cds_volume(rsp.axes[self.cds_order])
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
