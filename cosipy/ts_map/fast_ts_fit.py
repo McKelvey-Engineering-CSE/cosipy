@@ -552,10 +552,10 @@ class FastTSMap():
             colat = np.deg2rad(90 * u.deg - lat)
 
             cvec = np.empty((3, len(lon)))
-            sin_lon = np.sin(lon)
+            sin_colat = np.sin(colat)
 
-            cvec[0] = sin_lon * np.cos(colat)
-            cvec[1] = sin_lon * np.sin(colat)
+            cvec[0] = sin_colat * np.cos(lon)
+            cvec[1] = sin_colat * np.sin(lon)
             cvec[2] = np.cos(colat)
 
             return cvec
