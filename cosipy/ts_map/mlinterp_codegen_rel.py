@@ -198,13 +198,14 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1, eps_pos = None):
     oss.write(indent + "res = np.zeros(n_pts, dtype=A.dtype)\n")
     oss.write(indent + "\n")
 
-    oss.write(indent   + "for e in range(n_epts):\n")
-    oss.write(indent*2 +   f"b_{ei_pos} = ei_bins[e]\n")
-    oss.write(indent*2 +   f"w_{ei_pos} = ei_weights[e]\n")
+    oss.write(indent +   "for i in range(n_pts):\n")
+    oss.write(indent*2 +   "for e in range(n_epts):\n")
+    oss.write(indent*3 +     f"b_{ei_pos} = ei_bins[e]\n")
+    oss.write(indent*3 +     f"w_{ei_pos} = ei_weights[e]\n")
     if eps_pos is not None:
-        oss.write(indent*2 +   f"b_{eps_pos} = eps_bins[e]\n")
-        oss.write(indent*2 +   f"w_{eps_pos} = eps_weights[e]\n")
-    oss.write(indent*2 +   "for i in range(n_pts):\n")
+        oss.write(indent*3 +   f"b_{eps_pos} = eps_bins[e]\n")
+        oss.write(indent*3 +   f"w_{eps_pos} = eps_weights[e]\n")
+
     oss.write(indent*3 +     "res[i] += " +
               gen_ml_interp_expr("A", nbins, is_vector) +
               "\n")
