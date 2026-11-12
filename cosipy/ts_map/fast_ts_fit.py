@@ -779,7 +779,7 @@ class FastTSMap():
         ev_eps_bins    = np.empty((len(energies), len(ev_Em), 2), dtype=np.uint64)
         ev_eps_weights = np.empty((len(energies), len(ev_Em), 2), dtype=np.float32)
         for j, ei in enumerate(energies):
-            ev_eps = (ei - ev_Em)/ei
+            ev_eps = (ev_Em - ei)/ei
             bins, weights = self._interp_weights(eps_axis, ev_eps)
             ev_eps_bins[j] = bins
             ev_eps_weights[j] = weights
