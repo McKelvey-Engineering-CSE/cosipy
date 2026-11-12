@@ -162,7 +162,7 @@ class FastTSMap():
         ----------
         source : np.ndarray
             source direction as Cartesian 3-vector
-        events : tuple of arrays
+        events : dict
             measurement values for each event
         orientation : SpacecraftHistory
             orientation history during transient
@@ -194,7 +194,7 @@ class FastTSMap():
                 if np.any(event_isvis):
                     # trim events to just visible subset; invisible
                     # events contribute 0 to LL
-                    events = tuple(dim[event_isvis] for dim in events)
+                    events = { key : events[key][event_isvis] for key in events }
                     event_attitudes = self._event_attitudes[event_isvis]
                     bkg_drates = bkg_drates[event_isvis]
                 else:
@@ -255,7 +255,7 @@ class FastTSMap():
             # event to conform to the output of the other
             # (local-frame) branch, which we eventually expect to be
             # the norm.
-            nevents = len(events[0])
+            nevents = len(events["Phi"])
             ev_src = np.broadcast_to(source, (3, nevents))
             ev_src_intpts = (
                 np.broadcast_to(src_bins,    (nevents, 4)),
@@ -263,8 +263,7 @@ class FastTSMap():
             )
 
         # convert center (PsiChi) vector to theta/zeta angles
-        ev_phi, ev_cvec = events
-        ev_theta, ev_zeta = self._cds_to_rel(ev_src, ev_phi, ev_cvec)
+        ev_theta, ev_zeta = self._cds_to_rel(ev_src, events["Phi"], events["cvec"])
 
         # compute interpolators for each remaining CDS axis
         ev_cds_intpts = ev_cds_intpts_pre + (
@@ -543,8 +542,8 @@ class FastTSMap():
 
         def polar_to_cart(lon, lat):
             """
-            Convert directions specified by lon and lat arrays in degrees to a
-            [3xn] array of Cartesian 3-vectors.
+            Convert directions specified by lon and lat arrays in
+            degrees to a [3 x n] array of Cartesian 3-vectors.
 
             """
 
@@ -552,30 +551,54 @@ class FastTSMap():
             colat = np.deg2rad(90 * u.deg - lat)
 
             cvec = np.empty((3, len(lon)))
+
             sin_colat = np.sin(colat)
 
-            cvec[0] = sin_colat * np.cos(lon)
-            cvec[1] = sin_colat * np.sin(lon)
-            cvec[2] = np.cos(colat)
+            cvec[0] = sin_colat * np.cos(lon)  # x
+            cvec[1] = sin_colat * np.sin(lon)  # y
+            cvec[2] = np.cos(colat)            # z
 
             return cvec
 
         data_type = self._rsp_diff_eff_area.dtype
 
-        ev_Em  = event_dict['Em']
-        ev_Phi = event_dict['Phi']
-        ev_PsiChi = event_dict['PsiChi']
+        ev = {}
+        ev["Em"]  = event_dict['Em']
+        ev["Phi"] = event_dict['Phi']
 
         # convert PsiChi (lon, lat) pair in degrees to a 3-vector
-        ev_lon, ev_lat = ev_PsiChi
-        ev_cvec = polar_to_cart(ev_lon, ev_lat)
+        ev_lon, ev_lat = event_dict['PsiChi']
+        ev["cvec"] = polar_to_cart(ev_lon, ev_lat)
 
-        events = (ev_Phi, ev_cvec)
-        event_times = event_dict['time']
+        ev["time"] = event_dict['time']
 
         # temporary for non-accelerated background computation
-        events0 = (ev_Em, ev_Phi,
+        events0 = (ev["Em"], ev["Phi"],
                    SkyCoord(b = ev_lat, l = ev_lon, frame = "galactic"))
+
+        # Get the background event rate model
+        bkg_model = bkg_model.to_dense(copy=False).project(self.abs_cds_order).astype(data_type, copy=False)
+
+        # FIXME: for now, force this to galactic
+        bkg_model.axes["PsiChi"].coordsys = "galactic"
+
+        # Divide out volume of each bkg model pixel to get diff effective area
+        bkg_model /= self._get_cds_volume(bkg_model.axes)
+
+        # Using the CDS values for each event, compute bkg_drates array
+        # FIXME: accelerate interpolation here (probably not critical)
+        # NB: we have to cast to restore type to that of bkg_model;
+        # this should be fixed in histpy
+        bkg_drates = bkg_model.interp(events0).astype(data_type)
+
+        # For events with zero rate in background model, LLR is undefined.
+        # Remove these events before proceeding.
+        if np.any(bkg_drates == 0.):
+            nz_mask = (bkg_drates > 0.)
+
+            ev = { key : ev[key][..., nz_mask] for key in ev }
+
+            bkg_drates = bkg_drates[nz_mask]
 
         # Use Ei integration points corresponding to center of each Ei
         # bin of the flux Histogram. For future, these points could be
@@ -592,49 +615,24 @@ class FastTSMap():
 
         ei_data_for_diff_ea = self._prepare_ei_data_for_diff_ea(ei_energies, ei_fluxes,
                                                                 self._rsp_axes['Ei'],
-                                                                ev_Em,
+                                                                ev["Em"],
                                                                 self._rsp_axes['Epsilon'])
-
-        # Get the background event rate model
-        bkg_model = bkg_model.to_dense(copy=False).project(self.abs_cds_order).astype(data_type, copy=False)
-
-        # FIXME: for now, force this to galactic
-        bkg_model.axes["PsiChi"].coordsys = "galactic"
-
-        # Divide out volume of each bkg model pixel to get diff effective area
-        bkg_model /= self._get_cds_volume(bkg_model.axes)
-
-        # Using the CDS values for each event, compute bkg_drates array
-        # FIXME: accelerate interpolation here (probably not critical)
-        # NB: we have to cast to restore type to that of bkg_model;
-        # this hsould be fixed in histpy
-        bkg_drates = bkg_model.interp(events0).astype(data_type)
-
-        # For events with zero rate in background model, LLR is undefined.
-        # Remove these events before proceeding.
-        if np.any(bkg_drates == 0.):
-            nz_mask = (bkg_drates > 0.)
-
-            events = tuple(dim[..., nz_mask] for dim in events)
-            event_times = event_times[nz_mask]
-            bkg_drates = bkg_drates[nz_mask]
 
         # these can be precomputed independent of source/Ei parameters
         event_cds_intpts_pre = (
-            self._interp_weights(self._rsp_axes["Phi"], ev_Phi),
+            self._interp_weights(self._rsp_axes["Phi"], ev["Phi"]),
         )
-
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 
             # compute attitude transforms from galactic to local source
             # dirs at time of each event
-            event_attitudes = orientation.interp_attitude(event_times)
+            event_attitudes = orientation.interp_attitude(ev["time"])
             self._event_attitudes = event_attitudes.rot.inv().as_matrix()
 
             # compute orientation time bin into which each event falls,
             # to enable visibility masking later
-            self._event_time_bins = np.digitize(event_times.unix,
+            self._event_time_bins = np.digitize(ev["time"].unix,
                                                 orientation.obstime.unix,
                                                 right=False)
 
@@ -648,7 +646,9 @@ class FastTSMap():
             ns_weights = ns_ivals / np.sum(ns_ivals)
             self._ns_weights = ns_weights.astype(data_type, copy=False)
 
-        return events, bkg_drates, event_cds_intpts_pre, ei_data_for_ea, ei_data_for_diff_ea
+        # keep just the raw per-event values needed for fit_one_direction
+        ev = { "Phi" : ev["Phi"], "cvec" : ev["cvec"] }
+        return ev, bkg_drates, event_cds_intpts_pre, ei_data_for_ea, ei_data_for_diff_ea
 
 
     def _prepare_ei_data_for_ea(self, energies, fluxes, ei_axis):
