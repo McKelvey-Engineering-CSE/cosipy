@@ -142,14 +142,14 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1, eps_pos = None):
         histpy.Axis/HealpixAxis.interp_weights().  Each member is
         assumed to be a *NumPy array*.  All non-energy-dependent axes'
         interpolator pairs are supplied in ev_intpts, and their
-        members have common vector length n_pts .  For axis Ei, the
+        members have common vector length n_pts.  For axis Ei, the
         pair is supplied in ei_pts, and their members' length is
         n_epts.
         $eps_string
         This function performs one multilinear interpolation into A
         for all data points of ev_intpts for *each* of the Ei points
         in ei_intpts.  The resulting interpolated values are summed to
-        produce a final interpolated value for each data point.
+        produce a final value for each data point.
 
         PARAMETERS
         ----------
@@ -166,7 +166,7 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1, eps_pos = None):
         $eps_arg
         RETURNS
         -------
-        array of npts interpolated/Ei-averaged values
+        array of npts interpolated/Ei-summed values
 
         """).strip()
 
