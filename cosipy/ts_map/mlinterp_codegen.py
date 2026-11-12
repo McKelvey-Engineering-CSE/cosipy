@@ -172,11 +172,11 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
     indent = "   "
 
     oss.write(f"@numba.jit(nopython=True, fastmath=True, nogil=True)\n")
-    oss.write(f"def {fname}(A, ev_intpts, ei_intpts, ei_flux):\n")
+    oss.write(f"def {fname}(A, ev_intpts, ei_intpts):\n")
 
     docstring = \
         f"""
-        Multilinear interpolation AND averaging over Ei for a vector of
+        Multilinear interpolation AND summing over Ei for a vector of
         n_pts data points into a matrix A, for which we've precomputed
         the interpolators (bins + weights) on each axis of A.
 
@@ -189,15 +189,13 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
         histpy.Axis/HealpixAxis.interp_weights().  Each member is
         assumed to be a *NumPy array*.  For all axes except Ei, the
         pairs are supplied in ev_intpts, and their members have common
-        vector length n_pts .  For axis Ei, the pair is supplied in
-        ei_pts, and their members' length is n_epts. We also
-        supply n_epts real weights in ei_flux.
+        vector length n_pts.  For axis Ei, the pair is supplied in
+        ei_pts, and their members' length is n_epts.
 
         This function performs one multilinear interpolation into A
         for all data points of ev_intpts for *each* of the Ei points
-        in ei_intpts.  The resulting interpolated values are
-        averaged with the weights in ei_flux to produce a final
-        interpolated value for each data point.
+        in ei_intpts.  The resulting interpolated values are summed to
+        produce a final value for each data point.
 
         PARAMETERS
         ----------
@@ -211,12 +209,10 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
         ei_intpts : tuple
            tuple (bins, weights) for Ei dimension of A as returend by
                histpy.Axis.interp_weights()
-        ei_flux : array
-           flux weighting for each interpolated Ei value
 
         RETURNS
         -------
-        array of npts interpolated/Ei-averaged values
+        array of npts interpolated/Ei-summed values
         """
 
     oss.write(indent + '"""\n')
@@ -244,10 +240,9 @@ def gen_ml_interp_fun_with_ei_avg(fname, nbins, ei_pos = 1):
     oss.write(indent*2 +  "for e in range(n_epts):\n")
     oss.write(indent*3 +   f"b_{ei_pos} = ei_bins[e]\n")
     oss.write(indent*3 +   f"w_{ei_pos} = ei_weights[e]\n")
-    oss.write(indent*3 +   "v = " +
+    oss.write(indent*3 +   "res[i] += " +
               gen_ml_interp_expr("A", nbins, is_vector) +
               "\n")
-    oss.write(indent*3 + "res[i] += v * ei_flux[e]\n")
 
     oss.write(indent + "\n")
 
