@@ -697,7 +697,7 @@ class FastTSMap():
         # interpolate Ei points onto Ei axis
         ei_bins, ei_weights = self._interp_weights(ei_axis, energies)
 
-        # incoporate flux weights into all Ei interpolation weights,
+        # incorporate flux weights into all Ei interpolation weights,
         # so that we don't have to multiply by them later
         ei_weights *= fluxes[:,None]
 
@@ -768,7 +768,7 @@ class FastTSMap():
 
         ei_bins, ei_weights = ei_data_orig.ei_int_pts
 
-        # incoporate Jacobian corrections 1/Ei into Ei interpolation
+        # incorporate Jacobian corrections 1/Ei into Ei interpolation
         # weights, so that we don't have to multiply by them later
         ei_weights /= (energies.value)[:,None]
 
