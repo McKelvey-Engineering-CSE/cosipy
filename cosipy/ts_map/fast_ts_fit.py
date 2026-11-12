@@ -146,9 +146,11 @@ class FastTSMap():
           longitude and co-latitude corresponding to v in radians
 
         """
+        x, y, z = v
 
-        lon   = np.arctan2(v[1], v[0])
-        colat = np.arccos(v[2])
+        lon   = np.arctan2(y, x)
+        colat = np.arccos(z)
+
         return lon, colat
 
     def _fit_one_direction(self, source, events, orientation,
@@ -355,19 +357,17 @@ class FastTSMap():
         Compute rate of observed events for an array of source directions.
         Event rate is effective area (cm^2) times incident flux
         (events / cm^2 / s).  Average the rate for each source direction
-        over the energy/flux values given by ei_sum_pts.
+        over Ei points using the flux values already incorporated into
+        the Ei interpolator weights.
 
         PARAMETERS
         ----------
         src_intpts : pair of arrays (bins, weights)
            interpolators for each source direction, as computed by
            histpy.HealpixAxis.interp_weights().
-        ei_sum_pts : tuple
-           Tuple (ei_intpts, ei_fluxes); first is a a pair of arrays
-           giving the interpolators (bins, weights) for each Ei value,
-           as computed by histpy.Axis.interp_weights().  Second
-           is an array of real-valued fluxe multipliers to weight
-           the interpolant for each Ei.
+        ei_data_for_eff_area : Ei_Data structure
+           structure containing the interpolators for the
+           Ei data points, with incorporated flux weighting
 
         RETURNS
         -------
@@ -382,40 +382,6 @@ class FastTSMap():
 
         return u.Quantity(rates, unit = u.Hz, copy=False)
 
-    '''
-    def _event_rate(self, src, ei_sum_pts):
-        """
-        Compute rate of observed events for an array of source
-        directions.  Event rate is effective area (cm^2) times
-        incident flux (events / cm^2 / s).  Average the rate over the
-        energy/flux values in ei_sum_pts.
-
-
-        PARAMETERS
-        ----------
-        src : SkyCoord [vectorized]
-           vector of source directions
-        ei_sum_pts: 2-tuple of arrays
-           Tuple of (energy, flux) arrays for integrating over Ei
-
-        RETURNS
-        -------
-        array of event rates per source direction
-
-        """
-
-        eff_area = np.zeros(len(src),
-                            dtype=self._rsp_eff_area.dtype) * 1/u.s
-
-        for e, f in zip(*ei_sum_pts):
-            # Histogram.interp does not work if some dimensions are
-            # scalars and other vectors -- may fail, may return
-            # garbage! Make sure e is a vector.
-            eff_area += self._rsp_eff_area.interp(src, np.atleast_1d(e)) * f
-
-        return eff_area
-    '''
-
     def _diff_event_rate(self, ev_src_intpts,
                          ev_cds_intpts,
                          ei_data_for_diff_eff_area):
@@ -424,7 +390,12 @@ class FastTSMap():
         its own source direction. An event's differential rate is its
         differential effective area (cm^2/sr) times the flux at its
         incident energy Ei (ev / cm^2 / s).  Average the differential
-        rate for each event over the energy/flux values in ei_sum_pts.
+        rate for each event using the Ei points and corresponding
+        epsilon interpolators in ei_data_for_diff_eff_area.  The
+        Ei interpolators already incorporate both the flux weighting
+        and the Jacobian correction to relative likelihood for
+        each Ei value.
+
 
         PARAMETERS
         ----------
@@ -434,29 +405,15 @@ class FastTSMap():
         event_cds_intpts : tuple of pairs of arrays (bins, weights)
            interpolators for each event's CDS axes, as
            computed by histpy.Axis/HealpixAxis.interp_weights().
-        ei_sum_pts : tuple Tuple (ei_intpts, ei_fluxes); first is a
-           a pair of arrays giving the interpolators (bins, weights)
-           for each Ei value, as computed by
-           histpy.Axis.interp_weights().  Second is an array of
-           real-valued fluxe multipliers to weight the interpolant for
-           each Ei.
+        ei_data_for_diff_eff_area : Ei_Data struct
+           structure containing the interpolators for the
+           Ei data points, with incorporated flux and
+           Jacobian weighting, and epsilon interpolators
+           for all events for each Ei.
 
         RETURNS
         -------
         array of Ei-averaged differential rates per event
-
-        PARAMETERS
-        ----------
-        event_src : SkyCoord [vectorized]
-           source direction for each event
-        event_cds : tuple of arrays
-           CDS coordinates of each event
-        ei_sum_pts: 2-tuple of arrays
-           Tuple of (energy, flux) arrays for integrating over Ei
-
-        RETURNS
-        -------
-        array of differential rates per event
 
         """
 
@@ -469,55 +426,11 @@ class FastTSMap():
 
         return u.Quantity(drates, unit = u.Hz, copy=False)
 
-    '''
-    def _diff_event_rate(self, event_src, event_cds, ei_sum_pts):
-
-        """
-        Compute differential rates for one or more events, each with
-        its own source direction. For event d, its differential rate
-        assuming incident energy Ei is its differential effective
-        area (cm^2/sr) given Ei times incident flux (ev / cm&2 / s)
-        at Ei.  Average the differential rate over the energy/flux
-        values in ei_sum_pts.
-
-        PARAMETERS
-        ----------
-        event_src : SkyCoord [vectorized]
-           source direction for each event
-        event_cds : tuple of arrays
-           CDS coordinates of each event
-        ei_sum_pts: 2-tuple of arrays
-           Tuple of (energy, flux) arrays for integrating over Ei
-
-        RETURNS
-        -------
-        array of differential rates per event
-
-        """
-
-        # one set of CDS values per event
-        n_events = len(event_cds[0])
-
-        drates = np.zeros(n_events,
-                          dtype=self._rsp_diff_eff_area.dtype) * 1/u.s
-
-        for e, f in zip(*ei_sum_pts):
-            # Histogram.interp does not work if some dimensions are
-            # scalars and other vectors -- may fail, may return
-            # garbage! Make sure e is a vector.
-
-            drates += self._rsp_diff_eff_area.interp(event_src,
-                                                     np.atleast_1d(e),
-                                                     *event_cds) * f
-
-        return drates
-    '''
-
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
         """
         Prepare the observed events and background model for ts fitting.
 
-        Parameters
+        PARAMETERS
         ----------
         event_dict: dict
             Observed events for transient and background combined,
@@ -529,7 +442,7 @@ class FastTSMap():
         spectral_flux : Histogram
             Integrated, discretized spectral flux of source vs Ei.
 
-        Returns
+        RETURNS
         -------
         events : tuple of arrays for each CDS dim
             Per-event measurements
