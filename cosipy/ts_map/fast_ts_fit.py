@@ -898,6 +898,10 @@ class FastTSMap():
                 w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
             else:
                 w = ax.widths
+                if ax.label == "Theta":
+                    # apply spherical area correction for Theta/Zeta
+                    w = w * -np.diff(np.cos(ax.edges))
+
             widths.append(w)
 
         vol = reduce(np.multiply.outer, widths)
