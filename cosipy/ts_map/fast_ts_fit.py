@@ -343,6 +343,7 @@ class FastTSMap():
 
         zeta = np.atan2(np.vecdot(p_y, c_az, axis=0),
                         np.vecdot(p_x, c_az, axis=0))
+        zeta = np.mod(zeta, 2*np.pi) # wrap zeta to range [0..2pi)
 
         theta = u.Quantity(np.rad2deg(theta), unit=u.deg, copy=False)
         zeta = u.Quantity(np.rad2deg(zeta), unit=u.deg, copy=False)
