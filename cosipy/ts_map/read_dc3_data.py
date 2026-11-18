@@ -150,7 +150,12 @@ def read_unbinned_events(data_path, max_events = None):
     # psichi[0] is longitude, while psichi[1] is latitude
     # (both in degrees)
     events["PsiChi"] = np.vstack((np.rad2deg(events["Chi"]),
-                                  90 - np.rad2deg(events["Psi"])))
+                                  90. - np.rad2deg(events["Psi"])))
+
+    # make sure stored latitude does not become out of range after conversion
+    # due to rounding errors
+    events["PsiChi"][1] = np.clip(events["PsiChi"][1], -90., 90.)
+
     del events["Psi"]
     del events["Chi"]
 
