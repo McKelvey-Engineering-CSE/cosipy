@@ -2,6 +2,8 @@ from functools import reduce
 
 import numpy as np
 
+import astropy.units as u
+
 from histpy import Histogram, Axes, HealpixAxis
 
 def cart_to_polar(v):
@@ -70,7 +72,7 @@ def interp_weights_hp(hpax, theta, phi, lonlat=True):
     return bins, weights
 
 
-def get_cds_volume(cds_axes : Axes):
+def get_cds_volume_abs(cds_axes : Axes):
     """
     Get volume for each element of space defined
     by a set of CDS axes (absolute or relative).
@@ -99,3 +101,38 @@ def get_cds_volume(cds_axes : Axes):
         widths.append(w)
 
     return reduce(np.multiply.outer, widths)
+
+
+def get_cds_volume_rel(cds_axes : Axes):
+
+    widths = (
+        cds_axes["Epsilon"].widths.value,
+        _get_phi_theta_vol(cds_axes["Phi"].edges,
+                           cds_axes["Theta"].edges),
+        cds_axes["Zeta"].widths.value,
+        )
+
+    return reduce(np.multiply.outer, widths)
+
+
+def _get_phi_theta_vol(phi, theta):
+
+    def f_int(phi_min, phi_max, theta_min, theta_max):
+
+        f = (np.sin(theta_min + phi_max)  - \
+             np.sin(theta_max + phi_max)) - \
+            (np.sin(theta_min + phi_min)  - \
+             np.sin(theta_max + phi_min))
+
+        f[theta_min >= theta_max] = 0
+
+        return f
+
+    grid_size = (len(phi) - 1, len(theta) - 1)
+    phi_min = np.broadcast_to(phi[:-1,None], grid_size, subok=True)
+    phi_max = np.broadcast_to(phi[1:, None], grid_size, subok=True)
+
+    theta_min = np.maximum(-phi[:-1,None],             theta[:-1])
+    theta_max = np.minimum(180 * u.deg - phi[1:,None], theta[1:])
+
+    return f_int(phi_min, phi_max, theta_min, theta_max)

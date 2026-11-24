@@ -3,7 +3,7 @@ from astropy.coordinates import SkyCoord
 from histpy import Histogram
 
 from .util import (
-    get_cds_volume
+    get_cds_volume_abs
 )
 
 class Background:
@@ -16,7 +16,7 @@ class Background:
 
         # Divide each entry of bkg by its CDS voxel volume to obtain
         # differential effective area.
-        self._bkg /= get_cds_volume(self._bkg.axes)
+        self._bkg /= get_cds_volume_abs(self._bkg.axes)
 
     @property
     def dtype(self):

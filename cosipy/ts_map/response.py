@@ -9,7 +9,7 @@ from histpy import Histogram
 
 from .util import (
     cart_to_polar,
-    get_cds_volume,
+    get_cds_volume_rel,
     interp_weights,
     interp_weights_hp,
 )
@@ -21,7 +21,7 @@ class Response:
         self.axes = response.axes
 
         # get voxel volumes for CDS subspace
-        vol = get_cds_volume(response.axes[2:])
+        vol = get_cds_volume_rel(response.axes[2:])
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
@@ -30,7 +30,13 @@ class Response:
         # out-of-place.  In that case, we'll have to destroy the input
         # response's data.
         rsp = response.contents.value
-        self.diff_ea = rsp / np.broadcast_to(vol, rsp.shape)
+        vol = np.broadcast_to(vol, rsp.shape)
+
+        self.diff_ea = rsp
+        self.diff_ea[vol > 0.] /= vol[vol > 0.]
+
+        # suppress infs for diff_ea entries with zero volume
+        self.diff_ea[~np.isfinite(self.diff_ea)] = 0.
 
         self.events = None
 
