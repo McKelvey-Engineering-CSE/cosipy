@@ -19,6 +19,7 @@ def cart_to_polar(v):
         longitude and co-latitude corresponding to v in radians
 
     """
+
     x, y, z = v
 
     lon   = np.arctan2(y, x)
@@ -94,9 +95,6 @@ def get_cds_volume(cds_axes : Axes):
             w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
         else:
             w = ax.widths.value
-            if ax.label == "Theta":
-                # apply spherical area correction for Theta/Zeta
-                w = w * -np.diff(np.cos(ax.edges))
 
         widths.append(w)
 

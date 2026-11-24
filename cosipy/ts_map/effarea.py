@@ -89,8 +89,6 @@ class EffectiveArea:
 
         if is_scalar:
             rates = rates[0]
-        else:
-            rates = rates
 
         return rates
 

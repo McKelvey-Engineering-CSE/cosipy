@@ -238,7 +238,7 @@ class FastTSMap():
         ----------
         event_dict: dict
             Observed events for transient and background combined,
-            with one array per measured dimension (Em, Phi, PsiChi)]
+            with one array per measured dimension (Em, Phi, PsiChi)
             and one for event time.  PsiChi is a 2-row array with
             longitude and latitude of center vector.
         bkg_model : Histogram
