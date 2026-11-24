@@ -4,6 +4,30 @@ import numpy as np
 
 from histpy import Histogram, Axes, HealpixAxis
 
+def cart_to_polar(v):
+    """
+    Convert Cartesian 3D unit direction vectors to polar coordinates.
+
+    Parameters
+    ----------
+    v : np.ndarray(float) [3 x N]
+        array of N 3D unit vectors
+
+    Returns
+    -------
+    lon, colat : np.ndarray(float) [N]
+        longitude and co-latitude corresponding to v in radians
+
+    """
+
+    x, y, z = v
+
+    lon   = np.arctan2(y, x)
+    colat = np.arccos(z)
+
+    return lon, colat
+
+
 def interp_weights(ax, vals):
 
     bins, weights = ax.interp_weights(vals)
@@ -51,9 +75,6 @@ def get_cds_volume(cds_axes : Axes):
             w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
         else:
             w = ax.widths.value
-            if ax.label == "Theta":
-                # apply spherical area correction for Theta/Zeta
-                w = w * -np.diff(np.cos(ax.edges))
 
         widths.append(w)
 

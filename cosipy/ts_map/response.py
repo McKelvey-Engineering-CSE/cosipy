@@ -159,7 +159,7 @@ class Response:
                                                  psichi_intpts),
                                                 self.ei_intpts)
 
-        return u.Quantity(drates, unit = u.Hz, copy=False)
+        return drates
 
 
     @staticmethod
@@ -176,12 +176,12 @@ class Response:
 
         The interpolators for each axis are given as pairs (bins,
         weights) whose members are produced by the function
-        histpy.Axis/HealpixAxis.interp_weights().  Each member is
-        assumed to be a *NumPy array*.  For all axes except Ei, the
-        pairs are supplied in ev_intpts, and their members have common
-        vector length n_pts .  For axis Ei, the pair is supplied in
-        ei_pts, and their members' length is n_epts. We also
-        supply n_epts real weights in ei_flux.
+        interp_weights()/hp_interp_weights().  Each member is assumed
+        to be a *NumPy array*.  For all axes except Ei, the pairs are
+        supplied in ev_intpts, and their members have common vector
+        length n_pts .  For axis Ei, the pair is supplied in ei_pts,
+        and their members' length is n_epts. We also supply n_epts
+        real weights in ei_flux.
 
         This function performs one multilinear interpolation into A
         for all data points of ev_intpts for *each* of the Ei points

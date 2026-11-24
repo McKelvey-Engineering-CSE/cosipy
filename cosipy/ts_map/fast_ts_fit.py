@@ -17,6 +17,8 @@ from scoords import SpacecraftFrame
 
 from cosipy import SpacecraftHistory
 
+from .util import cart_to_polar
+
 from .response import Response
 from .effarea import EffectiveArea
 from .background import Background
@@ -80,7 +82,6 @@ class FastTSMap():
         self._response, self._eff_area = self._load_response(response)
 
         self._fnf = fnf(max_iter=1000)
-
 
     def _load_response(self, response):
         """
@@ -149,27 +150,6 @@ class FastTSMap():
 
         return np.column_stack(hpbase.pix2vec(pixels))
 
-    @staticmethod
-    def _cart_to_polar(v):
-        """
-        Convert Cartesian 3D unit direction vectors to polar coordinates.
-
-        Parameters
-        ----------
-        v : np.ndarray(float) [3 x N]
-          array of N 3D unit vectors
-
-        Returns
-        -------
-        lon, colat : np.ndarray(float) [N]
-          longitude and co-latitude corresponding to v in radians
-
-        """
-
-        lon   = np.arctan2(v[1], v[0])
-        colat = np.arccos(v[2])
-        return lon, colat
-
     def _fit_one_direction(self, source, orientation, bkg_drates):
 
         """
@@ -218,7 +198,7 @@ class FastTSMap():
             # compute local-frame source directions for each
             # orientation time bin
             ns_src_cart = np.dot(self._ns_attitudes[src_isvis], source).T
-            ns_src_lon, ns_src_colat = self._cart_to_polar(ns_src_cart)
+            ns_src_lon, ns_src_colat = cart_to_polar(ns_src_cart)
 
             # compute spectrum-averaged effective area for each time
             # step and average them using weights for each visible
@@ -227,13 +207,13 @@ class FastTSMap():
                         self._ns_weights[src_isvis])
 
             # compute local-frame source directions for each event
-            event_src_cart = np.dot(event_attitudes, source).T
-            event_src_lon, event_src_colat = self._cart_to_polar(event_src_cart)
+            event_src_vec = np.dot(event_attitudes, source).T
+            event_src_lon, event_src_colat = cart_to_polar(event_src_vec)
 
         else: # galactic frame
 
             # convert single source dir to scalar lon/colat
-            src_lon, src_colat = self._cart_to_polar(source)
+            src_lon, src_colat = cart_to_polar(source)
 
             # filter out any directions not within the top hemisphere --
             # these are not covered by our HEALPix grid.
@@ -255,13 +235,14 @@ class FastTSMap():
         return self._fnf.solve(bkg_drates, src_drates, n_s)
 
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
-        """Prepare the observed events and background model for ts fitting.
+        """
+        Prepare the observed events and background model for ts fitting.
 
         Parameters
         ----------
         event_dict: dict
             Observed events for transient and background combined,
-            with one array per measured dimension (Em, Phi, PsiChi)]
+            with one array per measured dimension (Em, Phi, PsiChi)
             and one for event time.  PsiChi is a 2-row array with
             longitude and latitude of center vector.
         bkg_model : Histogram
@@ -309,8 +290,8 @@ class FastTSMap():
         ei_energies = spectral_flux.axes['Ei'].centers
         ei_fluxes = spectral_flux.contents.value.astype(data_type, copy=False)
 
-        self._response.prepare(ei_energies, ei_fluxes, events)
         self._eff_area.prepare(ei_energies, ei_fluxes)
+        self._response.prepare(ei_energies, ei_fluxes, events)
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 
