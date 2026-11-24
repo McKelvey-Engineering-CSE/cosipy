@@ -1,10 +1,8 @@
 from pathlib import Path
-from typing import NamedTuple
+
 from enum import Enum
 
 import numpy as np
-import numba
-from numba import prange
 
 import matplotlib.pyplot as plt
 
@@ -17,20 +15,19 @@ from astropy.coordinates import SkyCoord
 
 from scoords import SpacecraftFrame
 
-from histpy import HealpixAxis
-
 from cosipy import SpacecraftHistory
+
+from .util import cart_to_polar, polar_to_cart
+
+from .response import Response
+from .effarea import EffectiveArea
+from .background import Background
 
 from .fast_norm_fit import FastNormFit as fnf
 
 import logging
 logger = logging.getLogger(__name__)
 
-class Ei_Data(NamedTuple):
-    energies       : np.ndarray
-    fluxes         : np.ndarray
-    ei_int_pts     : tuple
-    ev_eps_int_pts : tuple
 
 class FastTSMap():
 
@@ -38,7 +35,7 @@ class FastTSMap():
         LOCAL = 1
         GALACTIC = 2
 
-    def __init__(self, response, eff_area, orientation = None):
+    def __init__(self, response, orientation = None):
 
         """
         Initialize the instance of a TS map fit.
@@ -68,30 +65,52 @@ class FastTSMap():
 
         labels = response.axes.labels
 
-        # Mapping only works with CDS's consisting of Em/Phi/PsiChi
-        # (in any order). The response must map from NuLambda / Ei to
-        # the CDS.
-
+        # Mapping only works with CDS's consisting of
+        # Epsilon/Phi/Theta/Zeta.  The response must map from
+        # NuLambda/Ei to the CDS.
         if not all(labels[:2] == ("NuLambda", "Ei")):
             raise ValueError("Response axes must begin with (NuLambda, Ei)")
 
-        # Extract order of response's CDS dimensions.
-
-        self.cds_order = tuple(labels[2:])
-        if not all(ax in ("Epsilon", "Phi", "Theta", "Zeta") for ax in self.cds_order):
-            raise ValueError("Response CDS axes must be (Epsilon, Phi, Theta, Zeta)")
-
-        self.abs_cds_order = ("Em", "Phi", "PsiChi")
+        # Extract response's CDS dimensions in order -- this must match
+        # the assumed order of the code for response evaluation.
+        cds_axes = tuple(labels[2:])
+        if not np.array_equal(cds_axes, ("Epsilon", "Phi", "Theta", "Zeta")):
+            raise ValueError("Response CDS axes must be Epsilon/Phi/Theta/Zeta")
 
         # Load response and its effective area into memory.
-
-        self._rsp_axes, self._rsp_diff_eff_area = \
-            self._load_response(response)
-
-        self._ea_axes, self._eff_area = \
-            self._load_eff_area(eff_area)
+        self._response, self._eff_area = self._load_response(response)
 
         self._fnf = fnf(max_iter=1000)
+
+
+    def _load_response(self, response):
+        """
+        Load instrument response into memory and convert to the elements
+        needed for mapping.
+
+        PARAMETERS
+        ----------
+        response : FullDetectorResponse or GalacticResponse
+           instrument response on disk
+
+        RETURNS
+        -------
+        - Response object
+        - EffectiveArea object
+
+        """
+
+        # read the response matrix into memory
+        rsp = response.to_dr()
+
+        # FIXME: for now, force these to galactic
+        rsp.axes["NuLambda"].coordsys = "galactic"
+
+        # sum over all but source and Ei dims
+        # to get effective area
+        effective_area = rsp.project('NuLambda', 'Ei')
+
+        return Response(rsp), EffectiveArea(effective_area)
 
     @staticmethod
     def _get_hypothesis_coords(nside, pixels = None,
@@ -130,33 +149,9 @@ class FastTSMap():
 
         return np.column_stack(hpbase.pix2vec(pixels))
 
-    @staticmethod
-    def _cart_to_polar(v):
-        """
-        Convert Cartesian 3D unit direction vectors to polar coordinates.
 
-        Parameters
-        ----------
-        v : np.ndarray(float) [3 x N]
-          array of N 3D unit vectors
+    def _fit_one_direction(self, source, orientation, bkg_drates):
 
-        Returns
-        -------
-        lon, colat : np.ndarray(float) [N]
-          longitude and co-latitude corresponding to v in radians
-
-        """
-        x, y, z = v
-
-        lon   = np.arctan2(y, x)
-        colat = np.arccos(z)
-
-        return lon, colat
-
-    def _fit_one_direction(self, source, events, orientation,
-                           bkg_drates, ev_cds_intpts_pre,
-                           ei_data_for_eff_area,
-                           ei_data_for_diff_eff_area):
         """
         Perform a TS fit of data for a single source direction
 
@@ -164,19 +159,15 @@ class FastTSMap():
         ----------
         source : np.ndarray
             source direction as Cartesian 3-vector
-        events : dict
-            measurement values for each event
         orientation : SpacecraftHistory
             orientation history during transient
         bkg_drates : array
             background differential rates for each event
-        ei_sum_pts: pair
-            energy and flux values for integrating over Ei
 
         Returns
         -------
         result of TS fitting:
-          [ts value, norm, norm_err, failed]
+          (ts value, norm, norm_err, failed)
 
         """
 
@@ -195,12 +186,11 @@ class FastTSMap():
             if not np.all(event_isvis):
                 if np.any(event_isvis):
                     # trim events to just visible subset; invisible
-                    # events contribute 0 to LL
-                    events = { key : events[key][event_isvis] for key in events }
+                    # events contribute 0 to ts value
                     event_attitudes = self._event_attitudes[event_isvis]
                     bkg_drates = bkg_drates[event_isvis]
                 else:
-                    # no visible events -> return 0 LL
+                    # no visible events -> return 0 ts value
                     return (0., 0., 0., False)
             else:
                 event_attitudes = self._event_attitudes
@@ -208,230 +198,43 @@ class FastTSMap():
             # compute local-frame source directions for each
             # orientation time bin
             ns_src_cart = np.dot(self._ns_attitudes[src_isvis], source).T
-            ns_src_lon, ns_src_colat = self._cart_to_polar(ns_src_cart)
-            ns_src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
-                                                    ns_src_colat,
-                                                    ns_src_lon,
-                                                    lonlat=False)
+            ns_src_lon, ns_src_colat = cart_to_polar(ns_src_cart)
 
             # compute spectrum-averaged effective area for each time
             # step and average them using weights for each visible
             # time bin of attitude history
-            n_s = np.sum(self._event_rate(ns_src_intpts, ei_data_for_eff_area) *
-                         self._ns_weights[src_isvis])
+            ns = np.dot(self._eff_area.expected_event_rate(ns_src_colat, ns_src_lon),
+                        self._ns_weights[src_isvis])
 
             # compute local-frame source directions for each event
-            ev_src = np.dot(event_attitudes, source).T
-            ev_src_lon, event_src_colat = self._cart_to_polar(ev_src)
-            ev_src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
-                                                       ev_src_colat,
-                                                       ev_src_lon,
-                                                       lonlat=False)
+            event_src_vec = np.dot(event_attitudes, source).T
 
         else: # galactic frame
 
-            # make source a vector of shape (3,1)
-            source = source[:,None]
+            # convert single source dir to scalar lon/colat
+            src_lon, src_colat = cart_to_polar(source)
 
-            # convert source dir to lon/colat; results are
-            # still unit-length arrays to match local case
-            src_lon, src_colat = self._cart_to_polar(source)
-
-            # get interpolators for source direction
-            src_intpts = self._interp_weights_hp(self._rsp_axes["NuLambda"],
-                                                 src_colat,
-                                                 src_lon,
-                                                 lonlat=False)
-
-            # filter out any directions not within our partial HEALPix
-            # grid
-            src_bins, src_weights = src_intpts
-            if np.max(src_bins) >= self._rsp_axes["NuLambda"].nbins:
+            # filter out any directions not within the top hemisphere --
+            # these are not covered by our HEALPix grid.
+            if src_colat >= 0.5*np.pi:
                 return (0., 0., 0., False)
 
-            # estimate overall event rate; convert from singleton 1D
-            # array to scalar
-            n_s = self._event_rate(src_intpts, ei_data_for_eff_area)[0]
+            n_s = self._eff_area.expected_event_rate(src_colat, src_lon)
 
-            # Replicate fixed source and its interpolators for every
-            # event to conform to the output of the other
-            # (local-frame) branch, which we eventually expect to be
-            # the norm.
-            nevents = len(events["Phi"])
-            ev_src = np.broadcast_to(source, (3, nevents))
-            ev_src_intpts = (
-                np.broadcast_to(src_bins,    (nevents, 4)),
-                np.broadcast_to(src_weights, (nevents, 4))
-            )
+            src_isvis = None  # no source occultation for galactic response
 
-        # convert center (PsiChi) vector to theta/zeta angles
-        ev_theta, ev_zeta = self._cds_to_rel(ev_src, events["Phi"], events["cvec"])
+            event_src_vec = source
 
-        # compute interpolators for each remaining CDS axis
-        ev_cds_intpts = ev_cds_intpts_pre + (
-            self._interp_weights(self._rsp_axes["Theta"],
-                                 ev_theta),
-            self._interp_weights(self._rsp_axes["Zeta"],
-                                 ev_zeta),
-        )
-
-        src_drates = self._diff_event_rate(ev_src_intpts,
-                                           ev_cds_intpts,
-                                           ei_data_for_diff_eff_area)
+        src_drates = self._response.expected_diff_event_rate(event_src_vec, src_isvis)
 
         return self._fnf.solve(bkg_drates, src_drates, n_s)
 
-
-    def _cds_to_rel(self, s, phi, c):
-        """
-        Convert absolute to relative CDS coordinates
-
-        PARAMETERS
-        ----------
-        s : np.ndarray
-           [3 x n] 3D source vector
-        phi : np.ndarray
-           [n] array of scattering angles phi (degrees)
-        c : np.ndarray
-           [3 x n] array of 3D center vectors
-
-        RETURNS
-        -------
-        theta : np.ndarray
-           [n] array of theta angles (degrees)
-        zeta : np.ndarray
-           [n] array of zeta angles (degrees)
-        """
-
-        def get_basis(s):
-            """
-            Get basis vectors for zeta plane given source direction s.
-
-            These vectors are deliberately not normalized to unit, because
-            they will have equal magnitudes and are only used in atan2,
-            where the magnitudes cancel.
-
-            s is assumed to be a [3 x n] array of vectors
-
-            """
-
-            x, y, z = s
-
-            # sterographic projection -- non-singular unless z = -1, which
-            # never happens for sources in northern hemisphere
-
-            p_x = np.empty(s.shape)
-            den = (z + 1.)
-            den2 = den**2
-            p_x[0] =  1 - (x**2 - y**2) / den2
-            p_x[1] = -2 * x * y / den2
-            p_x[2] = -2 * x / den
-
-            p_y = -np.cross(s, p_x, axis=0)
-
-            return p_x, p_y
-
-        phi = np.deg2rad(phi).value
-
-        cos_phig = np.vecdot(s, c, axis=0)
-
-        theta = np.acos(cos_phig) - phi
-
-        p_x, p_y = get_basis(s)
-
-        c_az = c - cos_phig * s
-
-        zeta = np.atan2(np.vecdot(p_y, c_az, axis=0),
-                        np.vecdot(p_x, c_az, axis=0))
-        zeta = np.mod(zeta, 2*np.pi) # wrap zeta to range [0..2pi)
-
-        theta = u.Quantity(np.rad2deg(theta), unit=u.deg, copy=False)
-        zeta = u.Quantity(np.rad2deg(zeta), unit=u.deg, copy=False)
-
-        return theta, zeta
-
-
-    def _event_rate(self,
-                    ev_src_intpts,
-                    ei_data_for_eff_area):
-        """
-        Compute rate of observed events for an array of source directions.
-        Event rate is effective area (cm^2) times incident flux
-        (events / cm^2 / s).  Average the rate for each source direction
-        over Ei points using the flux values already incorporated into
-        the Ei interpolator weights.
-
-        PARAMETERS
-        ----------
-        src_intpts : pair of arrays (bins, weights)
-           interpolators for each source direction, as computed by
-           histpy.HealpixAxis.interp_weights().
-        ei_data_for_eff_area : Ei_Data structure
-           structure containing the interpolators for the
-           Ei data points, with incorporated flux weighting
-
-        RETURNS
-        -------
-        array of Ei-averaged event rates per source direction
-
-        """
-
-        ei_intpts = ei_data_for_eff_area.ei_int_pts
-
-        rates = self._event_rate_impl(self._eff_area,
-                                      (ev_src_intpts,), ei_intpts)
-
-        return u.Quantity(rates, unit = u.Hz, copy=False)
-
-    def _diff_event_rate(self, ev_src_intpts,
-                         ev_cds_intpts,
-                         ei_data_for_diff_eff_area):
-        """
-        Compute differential rates for one or more events, each with
-        its own source direction. An event's differential rate is its
-        differential effective area (cm^2/sr) times the flux at its
-        incident energy Ei (ev / cm^2 / s).  Average the differential
-        rate for each event using the Ei points and corresponding
-        epsilon interpolators in ei_data_for_diff_eff_area.  The
-        Ei interpolators already incorporate both the flux weighting
-        and the Jacobian correction to relative likelihood for
-        each Ei value.
-
-
-        PARAMETERS
-        ----------
-        event_src_intpts : pair of arrays (bins, weights)
-           interpolators for each event's source direction, as
-           computed by histpy.HealpixAxis.interp_weights().
-        event_cds_intpts : tuple of pairs of arrays (bins, weights)
-           interpolators for each event's CDS axes, as
-           computed by histpy.Axis/HealpixAxis.interp_weights().
-        ei_data_for_diff_eff_area : Ei_Data struct
-           structure containing the interpolators for the
-           Ei data points, with incorporated flux and
-           Jacobian weighting, and epsilon interpolators
-           for all events for each Ei.
-
-        RETURNS
-        -------
-        array of Ei-averaged differential rates per event
-
-        """
-
-        ei_intpts = ei_data_for_diff_eff_area.ei_int_pts
-        ev_eps_intpts = ei_data_for_diff_eff_area.ev_eps_int_pts
-
-        drates = self._diff_event_rate_impl(self._rsp_diff_eff_area,
-                                            (ev_src_intpts,) + ev_cds_intpts,
-                                            ei_intpts, ev_eps_intpts)
-
-        return u.Quantity(drates, unit = u.Hz, copy=False)
 
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
         """
         Prepare the observed events and background model for ts fitting.
 
-        PARAMETERS
+        Parameters
         ----------
         event_dict: dict
             Observed events for transient and background combined,
@@ -443,116 +246,75 @@ class FastTSMap():
         spectral_flux : Histogram
             Integrated, discretized spectral flux of source vs Ei.
 
-        RETURNS
+        Returns
         -------
-        events : tuple of arrays for each CDS dim
-            Per-event measurements
-        ei_sum_pts : pair of arrays
-            energy/flux points for integrating over spectrum
         bkg_drates : array
             Background model differential rates for each event
 
         """
 
-        def polar_to_cart(lon, lat):
-            """
-            Convert directions specified by lon and lat arrays in
-            degrees to a [3 x n] array of Cartesian 3-vectors.
+        data_type = self._response.dtype
 
-            """
+        events = {
+            "Em"  : event_dict["Em"],
+            "Phi" : event_dict["Phi"],
+            "PsiChi" : event_dict["PsiChi"] # needed for background
+        }
 
-            lon = np.deg2rad(lon)
-            colat = np.deg2rad(90 * u.deg - lat)
-
-            cvec = np.empty((3, len(lon)))
-
-            sin_colat = np.sin(colat)
-
-            cvec[0] = sin_colat * np.cos(lon)  # x
-            cvec[1] = sin_colat * np.sin(lon)  # y
-            cvec[2] = np.cos(colat)            # z
-
-            return cvec
-
-        data_type = self._rsp_diff_eff_area.dtype
-
-        ev = {}
-        ev["Em"]  = event_dict['Em']
-        ev["Phi"] = event_dict['Phi']
-
-        # convert PsiChi (lon, lat) pair in degrees to a 3-vector
+        # also store vector form of PsiChi per event
         ev_lon, ev_lat = event_dict['PsiChi']
-        ev["cvec"] = polar_to_cart(ev_lon, ev_lat)
+        events["cvec"] = polar_to_cart(ev_lon.value, ev_lat.value)
 
-        ev["time"] = event_dict['time']
-
-        # temporary for non-accelerated background computation
-        events0 = (ev["Em"], ev["Phi"],
-                   SkyCoord(b = ev_lat, l = ev_lon, frame = "galactic"))
+        event_times = event_dict['time']
 
         # Get the background event rate model
-        bkg_model = bkg_model.to_dense(copy=False).project(self.abs_cds_order).astype(data_type, copy=False)
+        # and make sure its axes order matches response's CDS axes
+        abs_cds_axes = ("Em", "Phi", "PsiChi")
+        bkg_model = bkg_model.to_dense(copy=False).project(abs_cds_axes).astype(data_type, copy=False)
 
         # FIXME: for now, force this to galactic
         bkg_model.axes["PsiChi"].coordsys = "galactic"
 
-        # Divide out volume of each bkg model pixel to get diff effective area
-        bkg_model /= self._get_cds_volume(bkg_model.axes)
+        background = Background(bkg_model)
 
         # Using the CDS values for each event, compute bkg_drates array
-        # FIXME: accelerate interpolation here (probably not critical)
         # NB: we have to cast to restore type to that of bkg_model;
         # this should be fixed in histpy
-        bkg_drates = bkg_model.interp(events0).astype(data_type)
+        bkg_drates = background.diff_event_rate(events).astype(data_type)
 
         # For events with zero rate in background model, LLR is undefined.
         # Remove these events before proceeding.
         if np.any(bkg_drates == 0.):
             nz_mask = (bkg_drates > 0.)
 
-            ev = { key : ev[key][..., nz_mask] for key in ev }
-
+            events = { d : events[d][..., nz_mask] for d in events }
+            event_times = event_times[nz_mask]
             bkg_drates = bkg_drates[nz_mask]
 
-        # Use Ei integration points corresponding to center of each Ei
-        # bin of the flux Histogram. For future, these points could be
-        # chosen by some other method, e.g., to maximize accuracy of
-        # integration for a given spectrum.  They may be chosen
-        # separately for effective area and for differential effective
-        # area, since the latter often has higher resolution.
-
+        # use integration points corresponding to center of each Ei bin
+        # NB: in future, these could be different for response and eff area
         ei_energies = spectral_flux.axes['Ei'].centers
         ei_fluxes = spectral_flux.contents.value.astype(data_type, copy=False)
 
-        ei_data_for_ea = self._prepare_ei_data_for_ea(ei_energies, ei_fluxes,
-                                                      self._ea_axes['Ei'])
-
-        ei_data_for_diff_ea = self._prepare_ei_data_for_diff_ea(ei_energies, ei_fluxes,
-                                                                self._rsp_axes['Ei'],
-                                                                ev["Em"],
-                                                                self._rsp_axes['Epsilon'])
-
-        # these can be precomputed independent of source/Ei parameters
-        event_cds_intpts_pre = (
-            self._interp_weights(self._rsp_axes["Phi"], ev["Phi"]),
-        )
+        self._eff_area.prepare(ei_energies, ei_fluxes)
+        self._response.prepare(ei_energies, ei_fluxes, events)
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 
             # compute attitude transforms from galactic to local source
             # dirs at time of each event
-            event_attitudes = orientation.interp_attitude(ev["time"])
+            event_attitudes = orientation.interp_attitude(event_times)
             self._event_attitudes = event_attitudes.rot.inv().as_matrix()
 
             # compute orientation time bin into which each event falls,
             # to enable visibility masking later
-            self._event_time_bins = np.digitize(ev["time"].unix,
+            self._event_time_bins = np.digitize(event_times.unix,
                                                 orientation.obstime.unix,
                                                 right=False)
 
             # compute attitude transforms for each orientation time step
             # in history of transient, along with corresponding weights
-            # reflecting length of each step
+            # reflecting *relative* length of each step
             ns_attitudes = orientation.attitude[:-1] # 0th-order interpolation
             self._ns_attitudes = ns_attitudes.rot.inv().as_matrix()
 
@@ -560,148 +322,7 @@ class FastTSMap():
             ns_weights = ns_ivals / np.sum(ns_ivals)
             self._ns_weights = ns_weights.astype(data_type, copy=False)
 
-        # keep just the raw per-event values needed for fit_one_direction
-        ev = { "Phi" : ev["Phi"], "cvec" : ev["cvec"] }
-        return ev, bkg_drates, event_cds_intpts_pre, ei_data_for_ea, ei_data_for_diff_ea
-
-
-    def _prepare_ei_data_for_ea(self, energies, fluxes, ei_axis):
-        """Precompute info needed to convolve effective area with an
-        energy (Ei) spectrum defined by a set of discrete energies and
-        corresponding fluxes.
-
-        We must evaluate the effective area for a given source
-        direction NuLambda at points (NuLambda, Ei) for each Ei value
-        in `energies`, then compute a sum of these effective areas
-        weighted by the corresponding fluxes.
-
-        The effective area is assumed to be discretized, so that
-        evaluating it requires bilinear interpolation on the NuLambda
-        and Ei axes. We precompute interpolators for each value in
-        `energies` on the Ei axis, so that this doesn't have to be
-        done later during convolution, and incorporate the flux
-        weights for each Ei into its corresponding interpolator
-        weights so that we don't have to apply this weighting
-        separately later.
-
-        PARAMETERS
-        ----------
-        energies : ndarray
-           array of source energy values used in convolution
-        fluxes : ndarray
-           array of source energy fluxes used in convolution
-        ei_axis : Axis
-           Ei axis of effective area matrix
-
-        RETURNS
-        -------
-        An immutable structure of type Ei_Data with the following
-        data fields:
-           energies : ndarray
-             the provided array of source energies
-           fluxes : ndarray
-             the provided array of source fluxes
-           ei_int_pts : tuple (bins, weights)
-             interpolators on Ei axis for each value in energies,
-             whose weights include scale factors for flux; each of
-             bins and weights is an array of size |energies| x 2
-
-        """
-
-        # interpolate Ei points onto Ei axis
-        ei_bins, ei_weights = self._interp_weights(ei_axis, energies)
-
-        # incorporate flux weights into all Ei interpolation weights,
-        # so that we don't have to multiply by them later
-        ei_weights *= fluxes[:,None]
-
-        ei_int_pts = (ei_bins, ei_weights)
-
-        return Ei_Data(energies, fluxes,
-                       ei_int_pts, None)
-
-
-    def _prepare_ei_data_for_diff_ea(self, energies, fluxes, ei_axis,
-                                     ev_Em, eps_axis):
-        """Precompute info needed to convolve differential effective area
-        from a relative response with an energy (Ei) spectrum defined
-        by a set of discrete energies and corresponding fluxes.
-
-        We must evaluate the differential effective area for a given
-        source direction NuLambda at points (NuLambda, Ei, Em, phi,
-        PsiChi) for each Ei value in `energies`, then compute a sum of
-        these diff_ea values weighted by the corresponding fluxes.
-        For each point, it is converted to relative coordinates
-        (Nulambda, Ei, epsilon, phi, theta, zeta); these coordinates
-        are used to evaluate the diff_ea, which is then scaled by
-        the Jacobian of the conversion 1/Ei.
-
-        The differential effective area is assumed to be discretized,
-        so that evaluating it requires multiinear interpolation over
-        all axes. In addition to precomputing interpolators for the Ei
-        axis, we pre-convert the Em value for each event to epsilon
-        for each Ei, then compute its interpolator on the epsilon
-        axis.  The result is a total of |energies| x |ev_Em| epsilon
-        interpolators.  We incorporate the scale factors 1/Ei into the
-        Ei interpolator weights so that we don't have to apply this
-        weighting separately later.
-
-        PARAMETERS
-        ----------
-        energies : ndarray
-           array of source energy values used in convolution
-        fluxes : ndarray
-           array of source energy fluxes used in convolution
-        ei_axis : Axis
-           Ei axis of response
-        ev_Em : ndarray
-           Em values for each observed event
-        eps_axis : Axis
-           epsilon axis of reponse
-
-        RETURNS
-        -------
-        An immutable structure of type Ei_Data with the following
-        fields:
-           energies : ndarray
-             the provided array of source energies
-           fluxes : ndarray
-             the provided array of source fluxes
-           ei_int_pts : tuple (bins, weights)
-             interpolators on Ei axis for each value in energies,
-             whose weights include scale factors for flux and 1/Ei
-           ev_eps_int_pts : tuple (bins, weights)
-             interpolators on epsilon axis for each Em value in
-             event_Em, for each Ei value in energies; each of
-             bins and weights is an array of size
-             |energies| x |events| x 2
-
-        """
-
-        ei_data_orig = self._prepare_ei_data_for_ea(energies, fluxes, ei_axis)
-
-        ei_bins, ei_weights = ei_data_orig.ei_int_pts
-
-        # incorporate Jacobian corrections 1/Ei into Ei interpolation
-        # weights, so that we don't have to multiply by them later
-        ei_weights /= (energies.value)[:,None]
-
-        ei_int_pts = (ei_bins, ei_weights)
-
-        # interpolate Em points onto epsilon axis.  Epsilon values depend
-        # on both Em and Ei, so we must do this once per Ei point.
-        ev_eps_bins    = np.empty((len(energies), len(ev_Em), 2), dtype=np.uint64)
-        ev_eps_weights = np.empty((len(energies), len(ev_Em), 2), dtype=np.float32)
-        for j, ei in enumerate(energies):
-            ev_eps = (ev_Em - ei)/ei
-            bins, weights = self._interp_weights(eps_axis, ev_eps)
-            ev_eps_bins[j] = bins
-            ev_eps_weights[j] = weights
-
-        eps_int_pts = (ev_eps_bins, ev_eps_weights)
-
-        return Ei_Data(energies, fluxes,
-                       ei_int_pts, eps_int_pts)
+        return bkg_drates
 
 
     def fit(self, ts, te, events, bkg_model, spectral_flux,
@@ -750,7 +371,7 @@ class FastTSMap():
             hyp_frame = "galactic"
 
 
-        events, bkg_drates, event_cds_intpts_pre, ei_data_for_eff_area, ei_data_for_diff_eff_area = \
+        bkg_drates = \
             self._prepare_inputs(events, bkg_model, spectral_flux)
 
         hypothesis_coords = self._get_hypothesis_coords(nside,
@@ -758,12 +379,8 @@ class FastTSMap():
 
         results = [
             self._fit_one_direction(source,
-                                    events,
                                     orientation,
-                                    bkg_drates,
-                                    event_cds_intpts_pre,
-                                    ei_data_for_eff_area,
-                                    ei_data_for_diff_eff_area)[0]
+                                    bkg_drates)[0]
             for source in hypothesis_coords
         ]
 
@@ -869,271 +486,3 @@ class FastTSMap():
         from scipy.stats import chi2
 
         return chi2.ppf(containment, df=2)
-
-
-    def _get_cds_volume(self, cds_axes):
-        """
-        Get volume for each element of one CDS-sized chunk
-        of Histogram hist.  We assume that hist has the
-        standard CDS axes Epsilon, Phi, Theta, Zeta.
-
-        PARAMETERS
-        ----------
-        axes : Axes
-           CDS Axes
-
-        RETURNS
-        -------
-        vol - ndarray
-            array with volume of each CDS voxel
-
-        """
-
-        from functools import reduce
-
-        widths = []
-        for ax in cds_axes:
-            if isinstance(ax, HealpixAxis):
-                # Area on a HealPix axis is same for every pixel
-                # because HEALPix pixels have constant area.
-                w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
-            else:
-                w = ax.widths
-                if ax.label == "Theta":
-                    # apply spherical area correction for Theta/Zeta
-                    w = w * -np.diff(np.cos(ax.edges))
-
-            widths.append(w)
-
-        vol = reduce(np.multiply.outer, widths)
-
-        return vol * u.sr # unit of volume
-
-
-    def _load_response(self, response):
-        """
-        Load instrument response into memory and convert to the elements
-        needed for mapping.
-
-        PARAMETERS
-        ----------
-        response : FullDetectorResponse or GalacticResponse
-           instrument response object (still on disk)
-
-        RETURNS
-        -------
-        - response axes
-        - differential effective area as raw matrix
-
-        """
-
-        # read the response matrix into memory
-        rsp = response.to_dr()
-
-        # FIXME: for now, force NuLambda to galactic
-        rsp.axes["NuLambda"].coordsys = "galactic"
-
-        # get voxel volumes for CDS subspace
-        vol = self._get_cds_volume(rsp.axes[self.cds_order])
-
-        # Divide each entry of rsp by its CDS voxel volume to obtain
-        # differential effective area.
-        rsp /= np.broadcast_to(vol, rsp.shape)
-
-        return rsp.axes, rsp.contents.value
-
-
-    def _load_eff_area(self, eff_area):
-        """
-        Convert effective area Histogram to the elements needed for
-        mapping.
-
-        Note: we could just reconstruct an effective area matrix by
-        summing the full response over all dimensions but NuLambda and
-        Ei, but loading it separately allows for the possibility that
-        it will be discretized at a different resolution than the
-        response.
-
-        PARAMETERS
-        ----------
-        eff_area : Histogram
-           effective area matrix
-
-        RETURNS
-        -------
-        - effective area axes
-        - effective area as raw matrix
-
-        """
-
-        # FIXME: for now, force NuLambda to galactic
-        eff_area.axes["NuLambda"].coordsys = "galactic"
-
-        # make sure axes are in canonical order
-        effective_area = eff_area.project('NuLambda', 'Ei')
-
-        return eff_area.axes, effective_area.contents.value
-
-    @staticmethod
-    def _interp_weights(ax, vals):
-
-        bins, weights = ax.interp_weights(vals)
-
-        # FIXME: make weights match dtype of response
-        bins    = np.ascontiguousarray(bins.T, dtype=np.uint64)
-        weights = np.ascontiguousarray(weights.T, dtype=np.float32)
-
-        return bins, weights
-
-    @staticmethod
-    def _interp_weights_hp(hpax, theta, phi, lonlat=True):
-
-        bins, weights = hpax.interp_weights(theta, phi, lonlat)
-
-        # FIXME: make weights match dtype of response
-        bins    = np.ascontiguousarray(bins.T, dtype=np.uint64)
-        weights = np.ascontiguousarray(weights.T, dtype=np.float32)
-
-        return bins, weights
-
-    @staticmethod
-    @numba.jit(nopython=True, fastmath=True, nogil=True, parallel=True)
-    def _event_rate_impl(A, ev_intpts, ei_intpts):
-        """
-        Multilinear interpolation AND summing over Ei for a vector of
-        n_pts data points into a relative-coords matrix A, for which
-        we've precomputed the interpolators (bins + weights) on each
-        axis of A.
-
-        This implementation assumes the following:
-          * number of bins per axis of A: (4, 2)
-          * Ei is on axis 1
-
-        The interpolators for each axis are given as pairs (bins,
-        weights) whose members are produced by the function
-        histpy.Axis/HealpixAxis.interp_weights().  Each member is
-        assumed to be a *NumPy array*.  All non-energy-dependent axes'
-        interpolator pairs are supplied in ev_intpts, and their
-        members have common vector length n_pts .  For axis Ei, the
-        pair is supplied in ei_pts, and their members' length is
-        n_epts.
-
-        This function performs one multilinear interpolation into A
-        for all data points of ev_intpts for *each* of the Ei points
-        in ei_intpts.  The resulting interpolated values are summed to
-        produce a final interpolated value for each data point.
-
-        PARAMETERS
-        ----------
-        A    : array
-        2-dimensional NumPy array
-        npts : int
-        number of data points to interpolate
-        ev_intpts : tuple
-        tuple of pairs (bins, weights) per dimension of A *other* than
-        Ei, as returned by histpy.Axis.interp_weights()
-        ei_intpts : tuple
-        tuple (bins, weights) for Ei dimension of A as returend by
-          histpy.Axis.interp_weights()
-
-        RETURNS
-        -------
-        array of npts interpolated/Ei-averaged values
-        """
-
-        # numbers of input points and Ei points
-        n_pts = len(ev_intpts[0][0])
-        n_epts = len(ei_intpts[0])
-
-        # extract bins/weights from each non-Ei/epsilon dimension
-        b_0, w_0 = ev_intpts[0]
-
-        ei_bins, ei_weights = ei_intpts
-        res = np.zeros(n_pts, dtype=A.dtype)
-
-        for i in prange(n_pts):
-            for e in range(n_epts):
-                b_1 = ei_bins[e]
-                w_1 = ei_weights[e]
-                res[i] += ((A[b_0[i,0], b_1[0]]) * w_1[0] + (A[b_0[i,0], b_1[1]]) * w_1[1]) * w_0[i,0] + ((A[b_0[i,1], b_1[0]]) * w_1[0] + (A[b_0[i,1], b_1[1]]) * w_1[1]) * w_0[i,1] + ((A[b_0[i,2], b_1[0]]) * w_1[0] + (A[b_0[i,2], b_1[1]]) * w_1[1]) * w_0[i,2] + ((A[b_0[i,3], b_1[0]]) * w_1[0] + (A[b_0[i,3], b_1[1]]) * w_1[1]) * w_0[i,3]
-
-        return res
-
-    @staticmethod
-    @numba.jit(nopython=True, fastmath=True, nogil=True, parallel=True)
-    def _diff_event_rate_impl(A, ev_intpts, ei_intpts, eps_intpts):
-        """
-        Multilinear interpolation AND summing over Ei for a vector of
-        n_pts data points into a relative-coords matrix A, for which
-        we've precomputed the interpolators (bins + weights) on each
-        axis of A.
-
-        This implementation assumes the following:
-        * number of bins per axis of A: (4, 2, 2, 2, 2, 2)
-        * Ei is on axis 1
-
-        The interpolators for each axis are given as pairs (bins,
-        weights) whose members are produced by the function
-        histpy.Axis/HealpixAxis.interp_weights().  Each member is
-        assumed to be a *NumPy array*.  All non-energy-dependent axes'
-        interpolator pairs are supplied in ev_intpts, and their
-        members have common vector length n_pts .  For axis Ei, the
-        pair is supplied in ei_pts, and their members' length is
-        n_epts.
-
-        This function assumes that interpolators for the epsilon
-        axis have been precomputed separately for all events for
-        *each* value of Ei.  These values are supplied in
-        eps_intpts as a bins/weights pairs, where each element is
-        a 3D array whose first dimension is indexed by Ei point.
-        Epsilon is assumed to be axis 2 of A.
-
-        This function performs one multilinear interpolation into A
-        for all data points of ev_intpts for *each* of the Ei points
-        in ei_intpts.  The resulting interpolated values are summed to
-        produce a final interpolated value for each data point.
-
-        PARAMETERS
-        ----------
-        A    : array
-        6-dimensional NumPy array
-        npts : int
-        number of data points to interpolate
-        ev_intpts : tuple
-        tuple of pairs (bins, weights) per dimension of A *other* than
-        Ei, as returned by histpy.Axis.interp_weights()
-        ei_intpts : tuple
-        tuple (bins, weights) for Ei dimension of A as returend by
-          histpy.Axis.interp_weights()
-        eps_intpts : tuple
-        tuple (bins, weights) for epsilon dimension of A; has
-        one entry per choice of Ei
-
-        RETURNS
-        -------
-        array of npts interpolated/Ei-averaged values
-        """
-
-        # numbers of input points and Ei points
-        n_pts = len(ev_intpts[0][0])
-        n_epts = len(ei_intpts[0])
-
-        # extract bins/weights from each non-Ei/epsilon dimension
-        b_0, w_0 = ev_intpts[0]
-        b_3, w_3 = ev_intpts[1]
-        b_4, w_4 = ev_intpts[2]
-        b_5, w_5 = ev_intpts[3]
-
-        ei_bins, ei_weights = ei_intpts
-        eps_bins, eps_weights = eps_intpts
-        res = np.zeros(n_pts, dtype=A.dtype)
-
-        for i in prange(n_pts):
-            for e in range(n_epts):
-                b_1 = ei_bins[e]
-                w_1 = ei_weights[e]
-                b_2 = eps_bins[e]
-                w_2 = eps_weights[e]
-                res[i] += ((((((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + (((((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,0], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,0] + ((((((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + (((((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,1], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,1] + ((((((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + (((((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,2], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,2] + ((((((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[0], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[0] + (((((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,0], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,0] + ((((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,0], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,0] + (((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,0], b_5[i,1]]) * w_5[i,1]) * w_4[i,0] + ((A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,0]]) * w_5[i,0] + (A[b_0[i,3], b_1[1], b_2[i,1], b_3[i,1], b_4[i,1], b_5[i,1]]) * w_5[i,1]) * w_4[i,1]) * w_3[i,1]) * w_2[i,1]) * w_1[1]) * w_0[i,3]
-
-        return res
