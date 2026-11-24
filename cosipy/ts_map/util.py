@@ -74,8 +74,8 @@ def interp_weights_hp(hpax, theta, phi, lonlat=True):
 
 def get_cds_volume_abs(cds_axes : Axes):
     """
-    Get volume for each element of space defined
-    by a set of CDS axes (absolute or relative).
+    Get volume for each element of space defined by a set of CDS axes
+    (absolute, assuming that PsiChi is represented by a HEALpix axis).
 
     PARAMETERS
     ----------
@@ -104,6 +104,21 @@ def get_cds_volume_abs(cds_axes : Axes):
 
 
 def get_cds_volume_rel(cds_axes : Axes):
+    """
+    Get volume for each element of space defined by a set of
+    relative CDS axes.
+
+    PARAMETERS
+    ----------
+    axes : Axes
+        CDS Axes
+
+    RETURNS
+    -------
+    vol - ndarray with shape of CDS axes
+        array with volume of each CDS voxel
+
+    """
 
     widths = (
         cds_axes["Epsilon"].widths.value,
@@ -116,15 +131,47 @@ def get_cds_volume_rel(cds_axes : Axes):
 
 
 def _get_phi_theta_vol(phi, theta):
+    """
+    Compute voxel volumes across Phi and Theta axes for relative
+    coordinates.  The volume is defined by the spherical surface:
+
+      vol = Int_phi Int_theta sin(phi + theta) dtheta dphi
+
+    In general, we have that (in degrees)
+        0 <= phi         <= 180
+     -180 <= theta       <= 180
+        0 <= phi + theta <= 180
+
+    Hence, for a given phi, there are Phi-dependent limits on the
+    range of possible theta values over which we can integrate, and
+    some voxels may have zero volume if phi + theta falls outside the
+    allowed range for every point in the voxel.
+
+    PARAMETERS
+    ----------
+    phi : Quantity array
+      Angles corresponding to each bin edge on Phi axis
+    theta : Quantity array
+      Angles corresponding to each bin edge on Theta axis
+
+    RETURNS
+    -------
+    2D ndarray with volumes per voxel
+
+    """
 
     def f_int(phi_min, phi_max, theta_min, theta_max):
+        # compute the actual integral in closed form
 
-        f = (np.sin(theta_min + phi_max)  - \
-             np.sin(theta_max + phi_max)) - \
-            (np.sin(theta_min + phi_min)  - \
-             np.sin(theta_max + phi_min))
+        f = np.zeros(phi_min.shape)
 
-        f[theta_min >= theta_max] = 0
+        # voxels with nonzero volume
+        mask = (theta_min < theta_max)
+
+        f[mask] = (np.sin(theta_min[mask] + phi_max[mask])  - \
+                   np.sin(theta_max[mask] + phi_max[mask])) - \
+                   (np.sin(theta_min[mask] + phi_min[mask])  - \
+                    np.sin(theta_max[mask] + phi_min[mask]))
 
         return f
 

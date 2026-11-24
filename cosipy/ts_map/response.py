@@ -31,9 +31,10 @@ class Response:
         # response's data.
         rsp = response.contents.value
         vol = np.broadcast_to(vol, rsp.shape)
+        rsp[vol > 0.] /= vol[vol > 0.]
 
         self.diff_ea = rsp
-        self.diff_ea[vol > 0.] /= vol[vol > 0.]
+
 
         # suppress infs for diff_ea entries with zero volume
         self.diff_ea[~np.isfinite(self.diff_ea)] = 0.
