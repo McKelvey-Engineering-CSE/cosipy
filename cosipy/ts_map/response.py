@@ -31,7 +31,8 @@ class Response:
         # response's data.
         rsp = response.contents.value
         vol = np.broadcast_to(vol, rsp.shape)
-        rsp[vol > 0.] /= vol[vol > 0.]
+        rsp[vol >  0.] /= vol[vol > 0.]
+        rsp[vol == 0.]  = 0.
 
         self.diff_ea = rsp
 
