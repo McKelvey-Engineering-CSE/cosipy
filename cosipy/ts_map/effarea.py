@@ -3,8 +3,6 @@ import numpy as np
 import numba
 from numba import prange
 
-import astropy.units as u
-
 from histpy import Histogram
 
 from .util import (
@@ -90,9 +88,9 @@ class EffectiveArea:
                                           (src_intpts,), self.ei_intpts)
 
         if is_scalar:
-            rates = rates[0] * u.Hz
+            rates = rates[0]
         else:
-            rates = u.Quantity(rates, unit = u.Hz, copy=False)
+            rates = rates
 
         return rates
 

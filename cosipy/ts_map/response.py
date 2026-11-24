@@ -166,7 +166,7 @@ class Response:
                                                 self.ei_intpts,
                                                 eps_intpts)
 
-        return u.Quantity(drates, unit = u.Hz, copy=False)
+        return drates
 
 
     def _cds_to_rel(self, s, phi, c):
