@@ -228,7 +228,9 @@ class Response:
 
         phi = np.deg2rad(phi).value
 
-        cos_phig = np.vecdot(s, c, axis=0)
+        # make sure we don't get an invalid cosine due to rounding
+        # errors
+        cos_phig = np.clip(np.vecdot(s, c, axis=0), -1, 1)
 
         theta = np.acos(cos_phig) - phi
 
