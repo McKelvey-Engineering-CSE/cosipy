@@ -21,7 +21,7 @@ class Response:
         self.axes = response.axes
 
         # get voxel volumes for CDS subspace
-        vol = get_cds_volume_rel(response.axes[2:])
+        vol = get_cds_volume_rel(response.axes[1:])
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
@@ -31,14 +31,12 @@ class Response:
         # response's data.
         rsp = response.contents.value
         vol = np.broadcast_to(vol, rsp.shape)
+
+        # suppress infs for diff_ea entries with zero volume
         rsp[vol >  0.] /= vol[vol > 0.]
         rsp[vol == 0.]  = 0.
 
         self.diff_ea = rsp
-
-
-        # suppress infs for diff_ea entries with zero volume
-        self.diff_ea[~np.isfinite(self.diff_ea)] = 0.
 
         self.events = None
 

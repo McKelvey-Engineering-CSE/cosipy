@@ -89,16 +89,12 @@ def get_cds_volume_abs(cds_axes : Axes):
 
     """
 
-    widths = []
-    for ax in cds_axes:
-        if isinstance(ax, HealpixAxis):
-            # Area on a HEALPix axis is same for every pixel
-            # because HEALPix pixels have constant area.
-            w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
-        else:
-            w = ax.widths.value
-
-        widths.append(w)
+    widths = (
+        cds_axes["Em"].widths.to_value(u.keV),
+        cds_axes["Phi"].widths.to_value(u.rad),
+        np.full(cds_axes["PsiChi"].nbins,
+                cds_axes["PsiChi"].pixarea().to_value(u.sr)),
+    )
 
     return reduce(np.multiply.outer, widths)
 
@@ -121,10 +117,11 @@ def get_cds_volume_rel(cds_axes : Axes):
     """
 
     widths = (
+        #cds_axes["Ei"].centers.to_value(u.keV),
         cds_axes["Epsilon"].widths.value,
         _get_phi_theta_vol(cds_axes["Phi"].edges,
-                           cds_axes["Theta"].edges),
-        cds_axes["Zeta"].widths.value,
+                           cds_axes["Theta"].edges), # steradians
+        cds_axes["Zeta"].widths.to_value(u.rad),
         )
 
     return reduce(np.multiply.outer, widths)
@@ -163,7 +160,7 @@ def _get_phi_theta_vol(phi, theta):
 
     RETURNS
     -------
-    2D ndarray with physical volume within each voxel
+    2D ndarray with physical volume within each voxel in sr
 
     """
 

@@ -82,7 +82,6 @@ class FastTSMap():
 
         self._fnf = fnf(max_iter=1000)
 
-
     def _load_response(self, response):
         """
         Load instrument response into memory and convert to the elements
@@ -148,7 +147,6 @@ class FastTSMap():
                              coordsys = coordsys)
 
         return np.column_stack(hpbase.pix2vec(pixels))
-
 
     def _fit_one_direction(self, source, orientation, bkg_drates):
 
@@ -228,7 +226,6 @@ class FastTSMap():
         src_drates = self._response.expected_diff_event_rate(event_src_vec, src_isvis)
 
         return self._fnf.solve(bkg_drates, src_drates, n_s)
-
 
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
         """
@@ -322,8 +319,12 @@ class FastTSMap():
             ns_weights = ns_ivals / np.sum(ns_ivals)
             self._ns_weights = ns_weights.astype(data_type, copy=False)
 
-        return bkg_drates
+            # FIXME: in local frame, for each event, do we need to
+            # convert its psichi direction from local (spacecraft) to
+            # inertial (galactic) before computing background drates?
+            # Is the background CDS in SC or inertial PsiChi?
 
+        return bkg_drates
 
     def fit(self, ts, te, events, bkg_model, spectral_flux,
             nside = 16, cpu_cores = None):
