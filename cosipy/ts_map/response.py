@@ -67,7 +67,7 @@ class Response:
         self.ei_intpts = (ei_bins, ei_weights)
 
         # these can be precomputed independent of source dir
-        ev_Em  = events["Em"]
+        ev_Em = events["Em"]
         ev_Phi = events["Phi"]
 
         self.em_intpts  = interp_weights(self.axes["Em"], ev_Em)
