@@ -265,8 +265,8 @@ class Response:
         axis of A.
 
         This implementation assumes the following:
-        * number of bins per axis of A: (4, 2, 2, 2, 2, 2)
-        * Ei is on axis 1
+           * number of bins per axis of A: (4, 2, 2, 2, 2, 2)
+           * Ei is on axis 1
 
         The interpolators for each axis are given as pairs (bins,
         weights) whose members are produced by the function
