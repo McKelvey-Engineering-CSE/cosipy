@@ -35,7 +35,7 @@ class FastTSMap():
         LOCAL = 1
         GALACTIC = 2
 
-    def __init__(self, response, orientation = None):
+    def __init__(self, response, eff_area = None, orientation = None):
 
         """
         Initialize the instance of a TS map fit.
@@ -44,6 +44,9 @@ class FastTSMap():
         ----------
         response : FullDetectorResponse or GalacticResponse
             Detector response
+        eff_area : Histogram, optional
+            Separate effective area matrix (default: infer by
+            projecting response)
         orientation : cosipy.SpacecraftHistory, optional
             Orientation history of spacecraft. If provided,
             events are assumed to be local CDS-frame; if
@@ -79,11 +82,12 @@ class FastTSMap():
             raise ValueError("Response CDS axes must be Em/Phi/PsiChi")
 
         # Load response and its effective area into memory.
-        self._response, self._eff_area = self._load_response(response)
+        self._response, self._eff_area = self._load_response(response,
+                                                             eff_area)
 
         self._fnf = fnf(max_iter=1000)
 
-    def _load_response(self, response):
+    def _load_response(self, response, eff_area = None):
         """
         Load instrument response into memory and convert to the elements
         needed for mapping.
@@ -92,6 +96,8 @@ class FastTSMap():
         ----------
         response : FullDetectorResponse or GalacticResponse
            instrument response on disk
+        eff_area : Histogram (optional)
+           separate effective area matrix
 
         RETURNS
         -------
@@ -107,11 +113,15 @@ class FastTSMap():
         rsp.axes["NuLambda"].coordsys = "galactic"
         rsp.axes["PsiChi"].coordsys = "galactic"
 
-        # sum over all but source and Ei dims
-        # to get effective area
-        effective_area = rsp.project('NuLambda', 'Ei')
+        if eff_area is None:
+            # sum over all but source and Ei dims
+            # to get effective area
+            eff_area = rsp.project('NuLambda', 'Ei')
+        else:
+            # FIXME: for now, force this to galactic
+            eff_area.axes["NuLambda"].coordsys = "galactic"
 
-        return Response(rsp), EffectiveArea(effective_area)
+        return Response(rsp), EffectiveArea(eff_area)
 
     @staticmethod
     def _get_hypothesis_coords(nside, pixels = None,

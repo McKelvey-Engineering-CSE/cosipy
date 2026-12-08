@@ -52,6 +52,8 @@ bkg_model_path = model_dir / "adapt_bkg_model.h5"
 
 response_path = model_dir / "adapt_response_w_area.h5"
 
+eff_area_path = model_dir / "adapt_eff_area.h5"
+
 # draw a sample of this size from the source set
 # set to None to use entire source set
 #SAMPLE_SIZE = 10000
@@ -239,17 +241,13 @@ sources = [sources[0]]*N_WARMUP + sources
 print("Opening detector response and background model...", file=sys.stderr)
 response = GalacticResponse.open(response_path, dtype=np.float32)
 
-bkg_model = Histogram.open(bkg_model_path).project(("Em", "Phi", "PsiChi"))
+eff_area = Histogram.open(eff_area_path).project(("NuLambda", "Ei"))
 
-# Make sure the response and background agree on how the CDS
-# axes are binned.
-for ax in bkg_model.axes.labels:
-    if response.axes[ax] != bkg_model.axes[ax]:
-        raise RuntimeError(f"Response and background model axes '{ax}' differ!")
+bkg_model = Histogram.open(bkg_model_path).project(("Em", "Phi", "PsiChi"))
 
 
 # create mapping object
-mapper = MOCTSMap(response, orientation = None)
+mapper = MOCTSMap(response, eff_area = eff_area, orientation = None)
 
 moc_strategy = \
     MOCTSMap.PaddingStrategy(

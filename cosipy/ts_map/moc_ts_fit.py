@@ -19,7 +19,7 @@ class MOCTSMap(FastTSMap):
     Multi-resolution source mapping.
     """
 
-    def __init__(self, response, orientation = None):
+    def __init__(self, response, eff_area = None, orientation = None):
         """
         Initialize the instance of a TS map fit.
 
@@ -27,6 +27,9 @@ class MOCTSMap(FastTSMap):
         ----------
         response : FullDetectorResponse or GalacticResponse
             Detector response
+        eff_area : Histogram, optional
+            Separate effective area matrix (default: infer by
+            projecting response)
         orientation : cosipy.SpacecraftHistory, optional
             Orientation history of spacecraft. If provided,
             events are assumed to be local CDS frame; if
@@ -34,7 +37,8 @@ class MOCTSMap(FastTSMap):
 
         """
 
-        super().__init__(response, orientation = orientation)
+        super().__init__(response, eff_area = eff_area,
+                         orientation = orientation)
 
     class Strategy:
         """
