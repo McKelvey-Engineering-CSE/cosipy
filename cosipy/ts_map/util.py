@@ -117,7 +117,6 @@ def get_cds_volume_rel(cds_axes : Axes):
     """
 
     widths = (
-        #cds_axes["Ei"].centers.to_value(u.keV),
         cds_axes["Epsilon"].widths.value,
         _get_phi_theta_vol(cds_axes["Phi"].edges,
                            cds_axes["Theta"].edges), # steradians

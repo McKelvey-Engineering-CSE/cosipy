@@ -21,7 +21,14 @@ class Response:
         self.axes = response.axes
 
         # get voxel volumes for CDS subspace
-        vol = get_cds_volume_rel(response.axes[1:])
+        vol = get_cds_volume_rel(response.axes[2:])
+
+        # add Jacobian correction -- to convert from relative to
+        # absolute density (and hence diff EA), we must multiply the
+        # relative density by 1/E_i.  Adding E_i to the volume here
+        # does this once and for all.
+        vol = np.multiply.outer(response.axes["Ei"].centers.to_value(u.keV),
+                                vol)
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
@@ -63,12 +70,13 @@ class Response:
 
         """
 
+        self.events = events
+
         ei_bins, ei_weights = interp_weights(self.axes['Ei'],
                                              ei_energies)
 
-        # incorporate flux weighting and Jacobian correction for
-        # relative coordinate transformation in interpolation weights
-        ei_weights *= ei_fluxes[:,None] / ei_energies.value[:,None]
+        # incorporate flux weighting into interpolation weights
+        ei_weights *= ei_fluxes[:,None]
 
         self.ei_intpts = (ei_bins, ei_weights)
 
@@ -87,8 +95,6 @@ class Response:
 
         self.eps_intpts = (ev_eps_bins, ev_eps_weights)
 
-        self.events = events
-
         # this can be precomputed independent of source dir
         ev_Phi = events["Phi"]
 
@@ -100,10 +106,10 @@ class Response:
         Compute differential rates for the events provided to
         prepare(), assuming the events have the source directions
         provided in source_colat/source_lon.  An event's differential
-        rate is its differential effective area (cm^2/sr) times the
-        flux at its incident energy Ei (counts / cm^2 / s).  Average
-        the differential rates over Ei using the Ei values and flux
-        weights provided to prepare().
+        rate is its differential effective area (cm^2/unit CDS volume)
+        times the flux at its incident energy Ei (counts / cm^2 / s).
+        Average the differential rates over Ei using the Ei values and
+        flux weights provided to prepare().
 
         If an event mask is provided, compute the rates for only those
         events in the mask.
@@ -161,8 +167,11 @@ class Response:
             eps_intpts = self.eps_intpts
             phi_intpts = self.phi_intpts
 
-        # NB: this assumes the response's axes are stored in the
-        # order (NuLambda, Ei, Epsilon, Phi, Theta, Zeta)
+        # NB: this assumes the response's axes are stored in the order
+        # (NuLambda, Ei, Epsilon, Phi, Theta, Zeta).  Diff EA has
+        # already been scaled by Jacobian to convert from relative
+        # back to absolute, so rates are correct for absolute event
+        # CDS (Em, Phi, PsiChi)
         drates = self._exp_diff_event_rate_impl(self.diff_ea,
                                                 (src_intpts,
                                                  phi_intpts,
