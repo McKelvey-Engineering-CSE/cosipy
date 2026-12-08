@@ -2,6 +2,8 @@ from functools import reduce
 
 import numpy as np
 
+import astropy.units as u
+
 from histpy import Histogram, Axes, HealpixAxis
 
 def cart_to_polar(v):
@@ -50,10 +52,10 @@ def interp_weights_hp(hpax, theta, phi, lonlat=True):
     return bins, weights
 
 
-def get_cds_volume(cds_axes : Axes):
+def get_cds_volume_abs(cds_axes : Axes):
     """
-    Get volume for each element of space defined
-    by a set of CDS axes (absolute or relative).
+    Get volume for each element of space defined by a set of CDS axes
+    (absolute, assuming that PsiChi is represented by a HEALpix axis).
 
     PARAMETERS
     ----------
@@ -67,15 +69,11 @@ def get_cds_volume(cds_axes : Axes):
 
     """
 
-    widths = []
-    for ax in cds_axes:
-        if isinstance(ax, HealpixAxis):
-            # Area on a HEALPix axis is same for every pixel
-            # because HEALPix pixels have constant area.
-            w = np.full(ax.nbins, np.pi/(3 * ax.nside**2))
-        else:
-            w = ax.widths.value
-
-        widths.append(w)
+    widths = (
+        cds_axes["Em"].widths.to_value(u.keV),
+        cds_axes["Phi"].widths.to_value(u.rad),
+        np.full(cds_axes["PsiChi"].nbins,
+                cds_axes["PsiChi"].pixarea().to_value(u.sr)),
+    )
 
     return reduce(np.multiply.outer, widths)

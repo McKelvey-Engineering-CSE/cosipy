@@ -8,7 +8,7 @@ import astropy.units as u
 from histpy import Histogram
 
 from .util import (
-    get_cds_volume,
+    get_cds_volume_abs,
     interp_weights,
     interp_weights_hp,
 )
@@ -20,7 +20,7 @@ class Response:
         self.axes = response.axes
 
         # get voxel volumes for CDS subspace
-        vol = get_cds_volume(response.axes[2:])
+        vol = get_cds_volume_abs(response.axes[2:])
 
         # Divide each entry of rsp by its CDS voxel volume to obtain
         # differential effective area.
@@ -56,15 +56,15 @@ class Response:
 
         """
 
+        self.events = events
+
         ei_bins, ei_weights = interp_weights(self.axes['Ei'],
                                              ei_energies)
 
-        # incorporate flux weighting in interpolation weights
+        # incorporate flux weighting into interpolation weights
         ei_weights *= ei_fluxes[:,None]
 
         self.ei_intpts = (ei_bins, ei_weights)
-
-        self.events = events
 
         # these can be precomputed independent of source dir
         ev_Em  = events["Em"]
@@ -76,12 +76,12 @@ class Response:
 
     def expected_diff_event_rate(self, source_colat, source_lon, mask=None):
         """
-        Compute differential rates for the events provided to
-        prepare(), assuming the events have the source directions
-        provided in source_colat/source_lon.  An event's differential
-        rate is its differential effective area (cm^2/sr) times the
-        flux at its incident energy Ei (counts / cm^2 / s).  Average
-        the differential rates over Ei using the Ei values and flux
+        Compute differential rates for the events provided to prepare(),
+        assuming the events have the source directions provided in
+        source_colat/source_lon.  An event's differential rate is its
+        differential effective area (cm^2/unit volume) times the flux
+        at its incident energy Ei (counts / cm^2 / s).  Average the
+        differential rates over Ei using the Ei values and flux
         weights provided to prepare().
 
         If an event mask is provided, compute the rates for only those

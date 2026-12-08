@@ -259,7 +259,12 @@ class FastTSMap():
 
         data_type = self._response.dtype
 
-        events = { d : event_dict[d] for d in self.cds_axes }
+        events = {
+            "Em"  : event_dict["Em"],
+            "Phi" : event_dict["Phi"],
+            "PsiChi" : event_dict["PsiChi"] # needed for background
+        }
+
         event_times = event_dict['time']
 
         # Get the background event rate model and make

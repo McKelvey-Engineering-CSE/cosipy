@@ -85,7 +85,8 @@ class EffectiveArea:
                                        lonlat=False)
 
         rates = self._exp_event_rate_impl(self.eff_area,
-                                          (src_intpts,), self.ei_intpts)
+                                          (src_intpts,),
+                                          self.ei_intpts)
 
         if is_scalar:
             rates = rates[0]
