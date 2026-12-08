@@ -331,13 +331,15 @@ class FastNormFit:
 
         if dts0 == 0:
             # The concave TS is already at its maximum.
-            ddts0 = self.d2ts(data, bkg, unit_excess, norm)
+            ddts0 = self.d2ts(bkg_drate, src_drate, norm)
+
             if ddts0 == 0:
                 # A flat TS leaves the normalization unconstrained.
-                return (0, np.nan, np.nan, True, 0)
-            return (0, norm, np.sqrt(-2 / ddts0), False, 0)
+                return (0, np.nan, np.nan, True)
+            else:
+                return (0, norm, np.sqrt(-2 / ddts0), False)
 
-        if dts0 < 0:
+        elif dts0 < 0:
             # Underfluctuation
 
             # A negative norm is not well defined since we use a
