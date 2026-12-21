@@ -27,7 +27,7 @@ import mhealpy as hp
 import h5py as h5
 import hdf5plugin # for compressed response
 
-from histpy import Histogram
+from histpy import Histogram, Axis
 
 from cosipy import FastTSMap, MOCTSMap
 from cosipy.response import GalacticResponse
@@ -300,18 +300,23 @@ for i, signal_path in enumerate(sources):
 
     # keep only events occurring before te
     e_end = np.searchsorted(events["time"].value, te, side='right')
-    events["time"]   = events["time"][:e_end]
-    events["Em"]     = events["Em"][:e_end]
-    events["Phi"]    = events["Phi"][:e_end]
-    events["PsiChi"] = events["PsiChi"][:, :e_end]
+    for key in events:
+        events[key] = events[key][..., :e_end]
 
     timer_start = time.time()
 
     # compute (rough!) Ei spectral flux approximation as a histogram of the
     # Em values in the observed events
-    spectral_flux, _ = np.histogram(events["Em"],
-                                    bins = response.axes["Ei"].edges)
-    spectral_flux = Histogram(response.axes["Ei"],
+    bin_edges = 10**np.linspace(2, 4, num=50+1)* u.keV
+
+    #spectral_flux, _ = np.histogram(events["Em"],
+    #                                bins = bin_edges) # response.axes["Ei"].edges)
+    spectral_flux0, _ = np.histogram(events["Em"],
+                                     bins = response.axes["Ei"].edges)
+    spectral_flux = np.repeat(spectral_flux0, 5)
+
+    ax = Axis(bin_edges, label="Ei", scale="log", unit=u.keV)
+    spectral_flux = Histogram(ax, # response.axes["Ei"],
                               spectral_flux,
                               unit=1/(u.s * u.cm**2),
                               dtype=np.float32)

@@ -110,6 +110,7 @@ def read_unbinned_events(data_path, max_events = None):
     "Em"   -- measured energy (unit: keV)
     "Phi"  -- opening angle of Compton ring (unit: deg)
     "PsiChi" -- center vector of Compton ring (unit: deg)
+    "EventID" -- event ID (same for rings from same event)
 
     PsiChi is an 2 x N array A, where A[0] is lon (corresponding to Chi)
     and A[1] is lat (corresponding to Psi) in the spacecraft frame.
@@ -135,60 +136,62 @@ def read_unbinned_events(data_path, max_events = None):
 
     # read event data and store in float64, which is what we expect
     # the response axes' edges to be.
-    events = { field : np.array(data[field], dtype=np.float64)
-               for field in ("time", "Em", "Phi", "Psi", "Chi") }
+    rings = { field : np.array(data[field], dtype=np.float64)
+              for field in ("time", "Em", "Phi", "Psi", "Chi") }
+    rings["id"] = np.array(data["id"], dtype=np.int64)
 
     if "time_offset" in data.attrs:
-        events["time"] += data.attrs["time_offset"]
+        rings["time"] += data.attrs["time_offset"]
 
     data.close()
 
     # Convert Phi to degrees
-    events["Phi"] = np.rad2deg(events["Phi"])
+    rings["Phi"] = np.rad2deg(rings["Phi"])
 
     # merge Psi and Chi values into a single PsiChi array.
     # psichi[0] is longitude, while psichi[1] is latitude
     # (both in degrees)
-    events["PsiChi"] = np.vstack((np.rad2deg(events["Chi"]),
-                                  90. - np.rad2deg(events["Psi"])))
+    rings["PsiChi"] = np.vstack((np.rad2deg(rings["Chi"]),
+                                 90. - np.rad2deg(rings["Psi"])))
 
     # make sure stored latitude does not become out of range after conversion
     # due to rounding errors
-    events["PsiChi"][1] = np.clip(events["PsiChi"][1], -90., 90.)
+    rings["PsiChi"][1] = np.clip(rings["PsiChi"][1], -90., 90.)
 
-    del events["Psi"]
-    del events["Chi"]
+    del rings["Psi"]
+    del rings["Chi"]
 
     # add units to data for compatibility with response axes later on
     for key, unit in zip(("time", "Em", "Phi", "PsiChi"),
                          (u.s, u.keV, u.deg, u.deg)):
-        events[key] = u.Quantity(events[key], unit=unit, copy=False)
+        rings[key] = u.Quantity(rings[key], unit=unit, copy=False)
 
     # if requested, sub-sample the input set of events
-    n_events = len(events["time"])
+    # FIXME: this should sample photon events by ID, not rings
+    n_rings = len(rings["time"])
     if max_events is not None:
         if isinstance(max_events, float): # sample fraction of input
             assert max_events <= 1.0
-            max_events = int(max_events * n_events)
+            max_rings = int(max_events * n_rings)
 
-        if max_events < n_events:
-            selection = np.sort(np.random.choice(n_events, size=max_events, replace=False))
+        if max_rings < n_rings:
+            selection = np.sort(np.random.choice(n_rings, size=max_rings, replace=False))
 
-            for key in ("time", "Em", "Phi"):
-                events[key] = events[key][selection]
-            events["PsiChi"] = events["PsiChi"][:,selection]
+            for key in ("time", "id", "Em", "Phi"):
+                rings[key] = rings[key][selection]
+            rings["PsiChi"] = rings["PsiChi"][:,selection]
 
-    return events
+    return rings
 
 
-def combine_unbinned_events(e1, e2):
+def combine_unbinned_events(r1, r2):
     """
-    Combine two unbinned event dictionaries read by read_unbinned_events().
+    Combine two unbinned ring dictionaries read by read_unbinned_events().
     The result is in time order for each combined field.
 
     Parameters
     ----------
-    e1, e2 -- event dictionaries
+    r1, r2 -- ring dictionaries
 
     Returns
     -------
@@ -196,17 +199,20 @@ def combine_unbinned_events(e1, e2):
 
     """
 
-    # determine time ordering of all events and sort times together
-    time = np.hstack((e1["time"], e2["time"]))
+    # Determine time ordering of all events and sort times together.
+    # Disambiguate event IDs in case the sets use overlapping id ranges.
+    time = np.hstack((r1["time"], r2["time"]))
+    ids  = np.hstack((r1["id"], r2["id"] + np.max(r1["id"]) + 1))
+
     order = np.argsort(time)
-    events = { "time" : time[order] }
+    rings = { "time" : time[order], "id" : ids[order] }
 
     # sort together other event data by time. Fields may be 1D or 2D;
     # for 2D arrays, we want to sort the columns of every row.
     for field in ("Em", "Phi", "PsiChi"):
-        events[field] = np.hstack((e1[field], e2[field]))[..., order]
+        rings[field] = np.hstack((r1[field], r2[field]))[..., order]
 
-    return events
+    return rings
 
 
 def get_local_bkg_model(bkg_model_path,

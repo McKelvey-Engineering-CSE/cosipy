@@ -199,11 +199,13 @@ class FastTSMap():
                     # events contribute 0 to ts value
                     event_attitudes = self._event_attitudes[event_isvis]
                     bkg_drates = bkg_drates[event_isvis]
+                    event_ids = self._event_ids[event_isvis]
                 else:
                     # no visible events -> return 0 ts value
                     return (0., 0., 0., False)
             else:
                 event_attitudes = self._event_attitudes
+                event_ids = self._event_ids
 
             # compute local-frame source directions for each
             # orientation time bin
@@ -221,6 +223,8 @@ class FastTSMap():
             event_src_lon, event_src_colat = cart_to_polar(event_src_vec)
 
         else: # galactic frame
+
+            event_ids = self._event_ids
 
             # convert single source dir to scalar lon/colat
             src_lon, src_colat = cart_to_polar(source)
@@ -242,7 +246,19 @@ class FastTSMap():
                                                              event_src_lon,
                                                              src_isvis)
 
-        return self._fnf.solve(bkg_drates, src_drates, n_s)
+        # Average drates for events (rings) present from each distinct photon
+        # after all filtering.  This is a slightly hackful way to ensure
+        # that each photon's rings contribute only one event's worth of
+        # weight to the likelihood.
+
+        _, inv, counts = np.unique(event_ids,
+                                   return_inverse=True,
+                                   return_counts=True)
+
+        src_avg_drates = np.bincount(inv, weights=src_drates) / counts
+        bkg_avg_drates = np.bincount(inv, weights=bkg_drates) / counts
+
+        return self._fnf.solve(bkg_avg_drates, src_avg_drates, n_s)
 
     def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
         """
@@ -272,7 +288,8 @@ class FastTSMap():
         events = {
             "Em"  : event_dict["Em"],
             "Phi" : event_dict["Phi"],
-            "PsiChi" : event_dict["PsiChi"] # needed for background
+            "PsiChi" : event_dict["PsiChi"], # needed for background
+            "id" : event_dict["id"]
         }
 
         event_times = event_dict['time']
@@ -307,6 +324,8 @@ class FastTSMap():
 
         self._eff_area.prepare(ei_energies, ei_fluxes)
         self._response.prepare(ei_energies, ei_fluxes, events)
+
+        self._event_ids = events["id"]
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 

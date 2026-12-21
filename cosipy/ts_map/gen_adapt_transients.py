@@ -65,7 +65,7 @@ class ParticleSet():
                 "Chi"     : chi,
                 "Psi"     : psi,
             })
-        self.df.set_index("eventid", inplace=True)
+        self.df = self.df.set_index("eventid")
 
     def observed_event_fraction(self):
         # number of observed events per incident event
@@ -117,6 +117,9 @@ def write_sample_src(df, output_file):
         f.create_dataset("time", data=df.times.values - time_offset,
                          dtype=np.float32,
                          compression=hdf5plugin.Bitshuffle())
+        f.create_dataset("id", data=df.index.values,
+                         dtype=np.int64,
+                         compression=hdf5plugin.Bitshuffle())
         f.create_dataset("Em", data=df.Em.values,
                          dtype=np.float32,
                          compression=hdf5plugin.Bitshuffle())
@@ -129,7 +132,6 @@ def write_sample_src(df, output_file):
         f.create_dataset("Chi", data=df.Chi.values,
                          dtype=np.float32,
                          compression=hdf5plugin.Bitshuffle())
-
         f.attrs["time_offset"] = time_offset
 
 def write_sample_bg(df, output_file, prior):
@@ -140,6 +142,9 @@ def write_sample_bg(df, output_file, prior):
     with h5.File(output_file, "w") as f:
         f.create_dataset("time", data=df.times.values - time_offset,
                          dtype=np.float32,
+                         compression=hdf5plugin.Bitshuffle())
+        f.create_dataset("id", data=df.index.values,
+                         dtype=np.int64,
                          compression=hdf5plugin.Bitshuffle())
         f.create_dataset("Em", data=df.Em.values,
                          dtype=np.float32,
