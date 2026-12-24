@@ -4,6 +4,12 @@ from enum import Enum
 
 import numpy as np
 
+# [SMOOTH BEGIN] bug fix: FastTSMap.fit() calls numba.set_num_threads() when cpu_cores is given, but numba
+# was never imported in this module -> NameError for FastTSMap.fit(..., cpu_cores=N). (MOCTSMap.fit is not
+# affected: moc_ts_fit.py imports numba itself.)
+import numba
+# [SMOOTH END]
+
 import matplotlib.pyplot as plt
 
 import healpy as hp
@@ -65,6 +71,19 @@ class FastTSMap():
             orientation.cache_earth_occ = True
 
         self._orientation = orientation
+
+        # [SMOOTH BEGIN] smooth (unbinned) response: response is a SmoothResponse (anything with
+        # expected_diff_event_rate) and eff_area a SmoothEffectiveArea -> use them directly.
+        # WHY: there is no response histogram to check or load; cds_axes is still set because the
+        # binned-background branch of _prepare_inputs projects onto it.
+        if hasattr(response, "expected_diff_event_rate"):
+            if eff_area is None or not hasattr(eff_area, "expected_event_rate"):
+                raise ValueError("a smooth response needs a smooth effective area (SmoothEffectiveArea)")
+            self.cds_axes = ("Em", "Phi", "PsiChi")
+            self._response, self._eff_area = response, eff_area
+            self._fnf = fnf(max_iter=1000)
+            return
+        # [SMOOTH END]
 
         labels = response.axes.labels
 
@@ -200,7 +219,15 @@ class FastTSMap():
                 if np.any(event_isvis):
                     # trim events to just visible subset; invisible
                     # events contribute 0 to ts value
-                    event_attitudes = self._event_attitudes[event_isvis]
+                    # [SMOOTH BEGIN] bug fix: keep ALL events' attitudes here. The per-event source
+                    # directions computed from them are passed to expected_diff_event_rate() together with
+                    # mask=event_isvis, and the response applies that full-length mask to the directions
+                    # itself (Response.expected_diff_event_rate: source_colat[mask]). Trimming the attitudes
+                    # here as well masked the directions twice: an array of n_visible directions indexed by
+                    # an n_events boolean mask -> IndexError whenever the source is occulted for some but
+                    # not all events. Only the directions change; bkg_drates and event_ids are still trimmed.
+                    event_attitudes = self._event_attitudes
+                    # [SMOOTH END]
                     bkg_drates = bkg_drates[event_isvis]
                     event_ids = self._event_ids[event_isvis]
                 else:
@@ -299,12 +326,19 @@ class FastTSMap():
 
         # Get the background event rate model and make
         # sure its axes order matches response's CDS axes
-        bkg_model = bkg_model.to_dense(copy=False).project(self.cds_axes).astype(data_type, copy=False)
+        # [SMOOTH BEGIN] a smooth background object (anything with diff_event_rate(), e.g.
+        # smooth_background.SmoothBackground) is used as-is; a Histogram takes the original binned path.
+        # WHY: lets FastTSMap run with an unbinned background density without changing the binned behaviour.
+        if hasattr(bkg_model, "diff_event_rate"):
+            background = bkg_model
+        else:
+        # [SMOOTH END]
+            bkg_model = bkg_model.to_dense(copy=False).project(self.cds_axes).astype(data_type, copy=False)
 
-        # FIXME: for now, force this to galactic
-        bkg_model.axes["PsiChi"].coordsys = "galactic"
+            # FIXME: for now, force this to galactic
+            bkg_model.axes["PsiChi"].coordsys = "galactic"
 
-        background = Background(bkg_model)
+            background = Background(bkg_model)
 
         # Using the CDS values for each event, compute bkg_drates array
         # NB: we have to cast to restore type to that of bkg_model;
@@ -407,6 +441,12 @@ class FastTSMap():
 
         hypothesis_coords = self._get_hypothesis_coords(nside,
                                                         coordsys=hyp_frame)
+
+        # [SMOOTH BEGIN] batch-evaluate all directions of this map / refinement level at once when the
+        # response supports it (SmoothResponse, galactic frame); a binned Response has no precompute()
+        if self._cds_frame == FastTSMap.Frame.GALACTIC and hasattr(self._response, "precompute"):
+            self._response.precompute(hypothesis_coords)
+        # [SMOOTH END]
 
         results = [
             self._fit_one_direction(source,

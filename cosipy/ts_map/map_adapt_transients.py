@@ -11,6 +11,16 @@
 #       <number>   -- use utility-based estimation with a deadline of
 #                      <number> seconds
 #  output_path : where to write output maps (if any are being written)
+#
+# [SMOOTH BEGIN] optional flags for the unbinned NF-direct ("smooth") mapping path:
+#   --smooth-response FILE   exported response model (N2.pt or S1.pt); enables the smooth path
+#   --smooth-bkg FILE        exported background model (NB.pt or bkg_flow.pt)
+#   --aeff-sph FILE          smooth effective-area coefficients (cosipy spherical-harmonic area model)
+#   --device DEV             torch device for the smooth models (default cpu; e.g. cuda)
+#   --spectrum split|hist    Ei flux weights: 'split' = 10-bin E_m counts repeated over the 5 sub-bins
+#                            (upstream default); 'hist' = 50-bin E_m histogram (used in the smooth-model tests)
+# WHY flags: the binned path and its positional usage stay exactly as before; the smooth path is opt-in.
+# [SMOOTH END]
 
 from pathlib import Path
 import time
@@ -194,6 +204,23 @@ def get_bkg_prior_rate(bkg_path):
 
 np.random.seed(RANDOM_SEED)
 
+# [SMOOTH BEGIN] parse the optional smooth-path flags and remove them from sys.argv, so the positional
+# arguments below are read exactly as before
+import argparse
+_smooth_parser = argparse.ArgumentParser(add_help=False)
+_smooth_parser.add_argument("--smooth-response", default=None)
+_smooth_parser.add_argument("--smooth-bkg", default=None)
+_smooth_parser.add_argument("--aeff-sph", default=None)
+_smooth_parser.add_argument("--device", default="cpu")
+_smooth_parser.add_argument("--spectrum", choices=("split", "hist"), default="split")
+SMOOTH, _positional = _smooth_parser.parse_known_args()
+sys.argv = [sys.argv[0]] + _positional
+USE_SMOOTH = SMOOTH.smooth_response is not None
+if USE_SMOOTH and (SMOOTH.smooth_bkg is None or SMOOTH.aeff_sph is None):
+    print("ERROR: --smooth-response also needs --smooth-bkg and --aeff-sph", file=sys.stderr)
+    exit(1)
+# [SMOOTH END]
+
 transient_path = Path(sys.argv[1])
 
 ed = sys.argv[2]
@@ -238,12 +265,29 @@ if N_WARMUP < 1:
 
 sources = [sources[0]]*N_WARMUP + sources
 
-print("Opening detector response and background model...", file=sys.stderr)
-response = GalacticResponse.open(response_path, dtype=np.float32)
+# [SMOOTH BEGIN] smooth path: response, effective area and background are smooth learned models
+# (FastTSMap/MOCTSMap accept these objects through the [SMOOTH] hooks in fast_ts_fit.py); the golden
+# Ei bin edges (10 log bins, 100 keV - 10 MeV) are still needed for the 'split' spectrum weights.
+if USE_SMOOTH:
+    from cosipy.ts_map.smooth_effarea import SmoothEffectiveArea
+    from cosipy.ts_map.smooth_response import SmoothResponse
+    from cosipy.ts_map.smooth_background import SmoothBackground
 
-eff_area = Histogram.open(eff_area_path).project(("NuLambda", "Ei"))
+    print("Loading smooth response, effective area and background models...", file=sys.stderr)
+    eff_area = SmoothEffectiveArea(SMOOTH.aeff_sph, device=SMOOTH.device)
+    response = SmoothResponse(SMOOTH.smooth_response, eff_area, device=SMOOTH.device)
+    bkg_model = SmoothBackground(SMOOTH.smooth_bkg, device=SMOOTH.device)
+    ei_bin_edges = 10**np.linspace(2, 4, num=10+1) * u.keV
+else:
+# [SMOOTH END]
+    print("Opening detector response and background model...", file=sys.stderr)
+    response = GalacticResponse.open(response_path, dtype=np.float32)
 
-bkg_model = Histogram.open(bkg_model_path).project(("Em", "Phi", "PsiChi"))
+    eff_area = Histogram.open(eff_area_path).project(("NuLambda", "Ei"))
+
+    bkg_model = Histogram.open(bkg_model_path).project(("Em", "Phi", "PsiChi"))
+
+    ei_bin_edges = response.axes["Ei"].edges   # [SMOOTH] named, so the spectrum code below serves both paths
 
 
 # create mapping object
@@ -311,9 +355,16 @@ for i, signal_path in enumerate(sources):
 
     #spectral_flux, _ = np.histogram(events["Em"],
     #                                bins = bin_edges) # response.axes["Ei"].edges)
-    spectral_flux0, _ = np.histogram(events["Em"],
-                                     bins = response.axes["Ei"].edges)
-    spectral_flux = np.repeat(spectral_flux0, 5)
+    # [SMOOTH BEGIN] Ei flux weights: 'split' (default, as before) or 'hist' (50-bin E_m histogram,
+    # used in the smooth-model tests); ei_bin_edges replaces response.axes["Ei"].edges, which a smooth
+    # response does not have
+    if SMOOTH.spectrum == "hist":
+        spectral_flux, _ = np.histogram(events["Em"], bins = bin_edges)
+    else:
+        spectral_flux0, _ = np.histogram(events["Em"],
+                                         bins = ei_bin_edges)
+        spectral_flux = np.repeat(spectral_flux0, 5)
+    # [SMOOTH END]
 
     ax = Axis(bin_edges, label="Ei", scale="log", unit=u.keV)
     spectral_flux = Histogram(ax, # response.axes["Ei"],

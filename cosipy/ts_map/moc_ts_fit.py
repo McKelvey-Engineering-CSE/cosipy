@@ -234,6 +234,12 @@ class MOCTSMap(FastTSMap):
             src_locs = self._get_hypothesis_coords(nside, pixels,
                                                    coordsys=hyp_frame)
 
+            # [SMOOTH BEGIN] batch-evaluate all directions of this map / refinement level at once when the
+            # response supports it (SmoothResponse, galactic frame); a binned Response has no precompute()
+            if self._cds_frame == FastTSMap.Frame.GALACTIC and hasattr(self._response, "precompute"):
+                self._response.precompute(src_locs)
+            # [SMOOTH END]
+
             results = [
                 self._fit_one_direction(source,
                                         orientation,
