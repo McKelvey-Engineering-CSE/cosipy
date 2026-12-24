@@ -213,7 +213,7 @@ class MOCTSMap(FastTSMap):
             orientation = None
 
         bkg_drates = \
-            self._prepare_inputs(events, bkg_model, spectral_flux)
+            self._prepare_inputs(events, bkg_model, spectral_flux, orientation)
 
         all_pix = []
         all_ts = []

@@ -11,7 +11,7 @@ from mhealpy import HealpixBase
 
 from astropy.time import Time
 import astropy.units as u
-from astropy.coordinates import SkyCoord
+from astropy.coordinates import SkyCoord, CartesianRepresentation
 
 from scoords import SpacecraftFrame
 
@@ -183,11 +183,14 @@ class FastTSMap():
 
         if self._cds_frame == FastTSMap.Frame.LOCAL:
 
-            # determine whether source is visible in each
-            # orientation time bin.
+            # determine whether source is visible in each orientation
+            # time bin.  NB: to avoid SkyCoords in performance-critical
+            # code, pre-convert each source to a vector in GCRS, which
+            # is required by get_source_visibility.
             src_g = SkyCoord(CartesianRepresentation(*source),
                              frame="galactic")
-            src_isvis = (orientation.get_source_visibility(src_g) == 1.)
+
+            src_isvis = (orientation.get_source_visibility(src_g) > 0.)
 
             # determine whether each event is visible
             event_isvis = src_isvis[self._event_time_bins]
@@ -215,8 +218,8 @@ class FastTSMap():
             # compute spectrum-averaged effective area for each time
             # step and average them using weights for each visible
             # time bin of attitude history
-            ns = np.dot(self._eff_area.expected_event_rate(ns_src_colat, ns_src_lon),
-                        self._ns_weights[src_isvis])
+            n_s = np.dot(self._eff_area.expected_event_rate(ns_src_colat, ns_src_lon),
+                         self._ns_weights[src_isvis])
 
             # compute local-frame source directions for each event
             event_src_vec = np.dot(event_attitudes, source).T
@@ -236,7 +239,7 @@ class FastTSMap():
 
             n_s = self._eff_area.expected_event_rate(src_colat, src_lon)
 
-            src_isvis = None  # no source occultation for galactic response
+            event_isvis = None  # no source occultation for galactic response
 
             # no source frame transformation for galactic response
             event_src_lon = src_lon
@@ -244,7 +247,7 @@ class FastTSMap():
 
         src_drates = self._response.expected_diff_event_rate(event_src_colat,
                                                              event_src_lon,
-                                                             src_isvis)
+                                                             event_isvis)
 
         # Average drates for events (rings) present from each distinct photon
         # after all filtering.  This is a slightly hackful way to ensure
@@ -260,7 +263,7 @@ class FastTSMap():
 
         return self._fnf.solve(bkg_avg_drates, src_avg_drates, n_s)
 
-    def _prepare_inputs(self, event_dict, bkg_model, spectral_flux):
+    def _prepare_inputs(self, event_dict, bkg_model, spectral_flux, orientation):
         """
         Prepare the observed events and background model for ts fitting.
 
@@ -292,7 +295,7 @@ class FastTSMap():
             "id" : event_dict["id"]
         }
 
-        event_times = event_dict['time']
+        event_times = Time(event_dict['time'], format="unix")
 
         # Get the background event rate model and make
         # sure its axes order matches response's CDS axes
@@ -331,6 +334,7 @@ class FastTSMap():
 
             # compute attitude transforms from galactic to local source
             # dirs at time of each event
+
             event_attitudes = orientation.interp_attitude(event_times)
             self._event_attitudes = event_attitudes.rot.inv().as_matrix()
 
@@ -338,7 +342,7 @@ class FastTSMap():
             # to enable visibility masking later
             self._event_time_bins = np.digitize(event_times.unix,
                                                 orientation.obstime.unix,
-                                                right=False)
+                                                right=False) - 1
 
             # compute attitude transforms for each orientation time step
             # in history of transient, along with corresponding weights
@@ -399,7 +403,7 @@ class FastTSMap():
 
 
         bkg_drates = \
-            self._prepare_inputs(events, bkg_model, spectral_flux)
+            self._prepare_inputs(events, bkg_model, spectral_flux, orientation)
 
         hypothesis_coords = self._get_hypothesis_coords(nside,
                                                         coordsys=hyp_frame)
